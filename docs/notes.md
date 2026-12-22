@@ -41,16 +41,4 @@ update_changelog_on_bump = true
 major_version_zero = true
 ```
 
-The `commit-msg` hook checks Conventional Commit format. A `v*` tag runs the release workflow, which publishes the image and the docs.
-
-## Renaming the Template
-
-Choose names before editing: a distribution name (for example, `my-service`), an import package (`my_service`, optional), an environment prefix (`MY_SERVICE_`, optional), and an image name.
-
-1. Set `[project].name`, the description, authors, keywords, in `pyproject.toml`, `DISTRIBUTION` in `src/app/main.py`, and the default of `Settings.name`.
-2. To rename the `app` package, rename `src/app/` and `docs/agents/src/app/`, then replace `app` in imports under `src/`, `tests/`, `migrations/`, and `docs/`, in `docs/gen_ref_pages.py` and `docs/gen_config_page.py`, and in `module-name` under `[tool.uv.build-backend]`, `[tool.coverage.run].source`, `[tool.ruff.lint.isort].known-first-party`, `[tool.importlinter]`, `[tool.poe.tasks]` (`serve`, `test`), the `uvicorn app.main:create_app` command in `Dockerfile`, `compose.yml`, and `compose.dev.yml`, and the `app` imports in `migrations/env.py`.
-3. To change the `APP_` prefix, edit `env_prefix` in `src/app/config/settings.py`, the `APP_` default in `env_fields()` (`src/app/config/settings.py`), `.env.example`, `compose.yml`, `compose.dev.yml`, README, docs, and tests that set `APP_*` variables.
-4. Update `properdocs.yml` (`site_name`, repository links, source watch path) and names and links in README, `docs/`, `AGENTS.md`, and `docs/agents/`. Update the copyright holder in `LICENSE`.
-5. Update the image name in `compose.yml` (`IMAGE_REF` default), `.github/workflows/ci.yml` (`fastapi-app:ci`), and README and docs examples (`ghcr.io/OWNER/REPO`).
-6. Configure GitHub Pages (Source: GitHub Actions; the `github-pages` environment must allow `v*` tags) and the `UV_SYNC_EXTRAS` repository variable.
-7. Regenerate the lockfile with `uv lock`, then run `uv sync --locked --all-extras --all-groups`, `uv run poe check`, and `uv run --all-extras --group docs properdocs build --strict`.
+The `commit-msg` hook checks Conventional Commit format. Versions and tags are informational: releases follow `main` (see [deployment](deployment.md)).

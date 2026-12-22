@@ -1,29 +1,32 @@
+import asyncio
+import contextvars
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from importlib.metadata import version
 from typing import Final, TypedDict
 
 import structlog
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.api.auth import router as auth_router
+from app.api.backchannel import router as backchannel_router
 from app.api.dependencies.storage import Storage
 from app.api.errors import register_error_handlers
 from app.api.health import router as health_router
-from app.api.v1 import router as v1_router
+from app.api.proxy import router as proxy_router
+from app.bootstrap import open_gate
 from app.config import Settings, load_settings
 from app.container import AppContainer
 from app.core.logging import configure_logging
 from app.core.middleware import RequestMiddleware
 from app.core.telemetry import configure_tracing
 from app.infra.storage.base import StorageManager
+from app.worker import purge_sessions
 
-DISTRIBUTION: Final[str] = "fastapi-app"
+DISTRIBUTION: Final[str] = "uye-gate"
 
 
 class State(TypedDict):
@@ -33,8 +36,15 @@ class State(TypedDict):
 
 
 def operation_id(route: APIRoute) -> str:
-    """Generate stable OpenAPI operation IDs such as `notes-create`."""
+    """Generate stable OpenAPI operation IDs such as `health-live`."""
     return f"{route.tags[0]}-{route.name}" if route.tags else route.name
+
+
+async def cancel(task: asyncio.Task[None]) -> None:
+    """Stop a background task and wait until it has released its resources."""
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -55,8 +65,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 await storage.open(config)
                 cleanup.push_async_callback(storage.close)
-                structlog.get_logger().info("application_started", environment=config.environment)
-                yield {"container": AppContainer(settings=config, storage=storage)}
+
+                gate = await cleanup.enter_async_context(open_gate(config, storage))
+                container = AppContainer(config, storage, gate)
+                if gate is not None:
+                    # A fresh context keeps request IDs out of the task's logs.
+                    task = asyncio.create_task(
+                        purge_sessions(container, gate), context=contextvars.Context()
+                    )
+                    cleanup.push_async_callback(cancel, task)
+
+                structlog.get_logger().info(
+                    "application_started",
+                    environment=config.environment,
+                    sites=sorted(config.sites),
+                )
+                yield {"container": container}
         finally:
             structlog.get_logger().info("application_stopped")
 
@@ -68,24 +92,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url="/docs" if docs else None,
         redoc_url="/redoc" if docs else None,
         openapi_url="/openapi.json" if docs else None,
+        # FastAPI's own spans would include the login routes and their query strings.
+        telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
     )
 
-    allowed_hosts = sorted(set(config.allowed_hosts) | {"localhost", "127.0.0.1"})
-    application.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=config.cors_origins,
-        allow_credentials=config.cors_allow_credentials,
-        allow_methods=["*"],
-        allow_headers=config.cors_allow_headers,
-        expose_headers=["X-Request-ID"],
-    )
-    application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(RequestMiddleware)
 
     register_error_handlers(application)
     application.include_router(health_router)
-    application.include_router(v1_router)
+    application.include_router(auth_router)
+    application.include_router(backchannel_router)
+    application.include_router(proxy_router)
 
     @application.get("/metrics", include_in_schema=False)
     async def metrics(storage: Storage) -> Response:

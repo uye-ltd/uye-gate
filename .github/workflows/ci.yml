@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [dev]
   pull_request:
     branches: [main, dev]
   workflow_call:
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Jobs syncing uv.lock share one cache key; only `test` saves it so parallel
       # jobs do not race to reserve the same key. `lowest` uses its own suffix.
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.job == 'test' }}
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.job == 'test' }}
@@ -47,14 +47,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: lowest
       - run: uv venv
       - run: >-
           uv pip install --resolution lowest-direct --group dev
-          -e ".[postgres-raw,postgres-orm,clickhouse,mongodb,redis]"
+          -e ".[postgres-orm]"
       - run: .venv/bin/pytest --no-cov -W default::DeprecationWarning
 
   integration:
@@ -77,7 +77,7 @@ jobs:
       APP_POSTGRES_ORM__DSN: postgresql+psycopg://app:app@127.0.0.1:5432/app_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.job == 'test' }}
@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.job == 'test' }}
@@ -100,6 +100,20 @@ jobs:
       - run: uv build
       - run: uv run --no-sync properdocs build --strict
       - run: uv run --no-sync poe audit
+
+  # The production image, a real Keycloak with the realm files of infra-keycloak, and two gates.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uye-ltd/infra-keycloak
+          ref: 0075144085c1d332d820a8b9b3fb4351762902ae # feat: add the Lexikon client
+          path: .infra-keycloak
+          persist-credentials: false
+      - run: tests/e2e/run.sh .infra-keycloak
 
   container:
     runs-on: ubuntu-latest
@@ -111,19 +125,19 @@ jobs:
           context: .
           target: production
           load: true
-          tags: fastapi-app:ci
+          tags: uye-gate:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: fastapi-app:ci
+          image-ref: uye-gate:ci
           exit-code: "1"
           severity: CRITICAL,HIGH
           ignore-unfixed: true
       - name: Smoke-test the image
         run: |
           trap 'docker rm --force smoke >/dev/null 2>&1 || true' EXIT
-          docker run --detach --name smoke --publish 8000:8000 fastapi-app:ci
+          docker run --detach --name smoke --publish 8000:8000 uye-gate:ci
           if ! curl --silent --show-error --fail --output /dev/null \
               --retry 30 --retry-delay 1 --retry-connrefused --retry-all-errors \
               --header "Host: localhost" http://127.0.0.1:8000/live; then

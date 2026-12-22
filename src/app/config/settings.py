@@ -1,65 +1,89 @@
+import re
 from collections.abc import Iterator
-from typing import Literal
+from typing import Final, Literal, Self, get_origin
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
-class PostgresRawSettings(BaseModel):
-    """psycopg connection pool for hand-written SQL."""
-
-    dsn: SecretStr = Field(description="libpq DSN, for example postgresql://user:pass@host/db")
-    min_size: int = Field(default=0, ge=0, description="Connections kept open when idle")
-    max_size: int = Field(default=10, ge=1, description="Maximum pool size")
-    connect_timeout: float = Field(
-        default=5.0,
-        gt=0,
-        description="Seconds to wait for a connection",
-    )
+URL_PATTERN: Final[str] = r"^https?://[^?#@\s]*[^/?#@\s]$"
 
 
 class PostgresOrmSettings(BaseModel):
     """SQLAlchemy async engine used by the ORM adapters and Alembic."""
 
     dsn: SecretStr = Field(description="SQLAlchemy URL, for example postgresql+psycopg://...")
+    migration_dsn: SecretStr | None = Field(
+        default=None,
+        description="SQLAlchemy URL of the schema owner, for migrations; defaults to `dsn`",
+    )
     pool_size: int = Field(default=5, ge=1, description="Persistent connections in the pool")
     max_overflow: int = Field(default=10, ge=0, description="Extra connections above pool_size")
     pool_timeout: float = Field(default=10.0, gt=0, description="Seconds to wait for a pooled one")
     connect_timeout: int = Field(default=5, gt=0, description="Seconds to establish a connection")
 
 
-class ClickHouseSettings(BaseModel):
-    """ClickHouse HTTP client; the connection is opened on first use."""
+class KeycloakSettings(BaseModel):
+    """Realm whose users the gate logs in."""
 
-    host: str = Field(description="Server hostname")
-    port: int = Field(default=8123, description="HTTP(S) port")
-    username: str = Field(default="default", description="User name")
-    password: SecretStr = Field(default=SecretStr(""), description="Password")
-    database: str = Field(default="default", description="Default database")
-    secure: bool = Field(default=False, description="Use HTTPS")
-    connect_timeout: float = Field(default=5.0, gt=0, description="Seconds to connect")
+    issuer: str = Field(
+        pattern=URL_PATTERN,
+        description="Public realm URL; the `iss` claim and the base of the login page",
+    )
+    internal_url: str = Field(
+        pattern=URL_PATTERN,
+        description="Realm URL on the container network, for tokens, keys and logout",
+    )
+    timeout: float = Field(default=5.0, gt=0, description="Seconds for one request to Keycloak")
 
 
-class MongoDBSettings(BaseModel):
-    """PyMongo async client."""
+class SessionSettings(BaseModel):
+    """Browser sessions and their Keycloak tokens."""
 
-    dsn: SecretStr = Field(description="MongoDB connection string")
-    max_pool_size: int = Field(default=100, ge=1, description="Maximum connections per server")
-    server_selection_timeout: float = Field(
-        default=5.0,
+    lifetime: int = Field(
+        default=30 * 86400,
         gt=0,
-        description="Seconds to find an available server",
+        description="Seconds until a session ends, however active it is",
+    )
+    refresh_leeway: int = Field(
+        default=30,
+        ge=0,
+        description="Seconds before its expiry at which an access token is renewed",
+    )
+    cleanup_interval: float = Field(
+        default=3600.0,
+        gt=0,
+        description="Seconds between deletions of expired sessions",
     )
 
 
-class RedisSettings(BaseModel):
-    """redis.asyncio client with a connection pool."""
+class SiteSettings(BaseModel):
+    """One site: its host name, its Keycloak client and its backend."""
 
-    dsn: SecretStr = Field(description="Redis URL, for example redis://host:6379/0")
-    max_connections: int | None = Field(default=None, ge=1, description="Pool limit; unbounded")
-    socket_timeout: float = Field(default=5.0, gt=0, description="Seconds per command")
-    socket_connect_timeout: float = Field(default=5.0, gt=0, description="Seconds to connect")
+    host: str = Field(
+        pattern=r"^[a-z0-9-]+(\.[a-z0-9-]+)+$",
+        description="Exact public host name, for example lexikon.uye.rocks",
+    )
+    upstream: str = Field(
+        pattern=r"^https?://[^/?#@\s]+$",
+        description="Backend origin without a path, for example http://lexikon-api:8000",
+    )
+    client_id: str = Field(min_length=1, description="Keycloak client of this site")
+    client_secret: SecretStr = Field(min_length=1, description="Secret of the Keycloak client")
+    acr_values: str | None = Field(
+        default=None,
+        description="Authentication levels to request at login; the backend checks `acr`",
+    )
+    max_body_bytes: int = Field(
+        default=1024 * 1024,
+        ge=0,
+        description="Largest accepted request body",
+    )
+    response_timeout: float = Field(
+        default=60.0,
+        gt=0,
+        description="Seconds of silence allowed from the backend",
+    )
 
 
 class Settings(BaseSettings):
@@ -70,9 +94,11 @@ class Settings(BaseSettings):
         env_file=".env",
         env_nested_delimiter="__",
         extra="ignore",
+        # Validation errors would otherwise print the secrets that were passed in.
+        hide_input_in_errors=True,
     )
 
-    name: str = Field(default="FastAPI App", description="OpenAPI title and telemetry service name")
+    name: str = Field(default="UYE Gate", description="OpenAPI title and telemetry service name")
     environment: Literal["development", "production", "test"] = Field(
         default="development",
         description="Deployment environment",
@@ -89,22 +115,6 @@ class Settings(BaseSettings):
         default=None,
         description="Serve /docs and /openapi.json; disabled in production",
     )
-    cors_origins: list[str] = Field(
-        default_factory=list,
-        description="Browser origins allowed by CORS; empty disables CORS",
-    )
-    cors_allow_credentials: bool = Field(
-        default=False,
-        description="Allow cookies and credentials in CORS requests",
-    )
-    cors_allow_headers: list[str] = Field(
-        default_factory=lambda: ["Authorization", "Content-Type", "X-Request-ID"],
-        description="Request headers allowed by CORS",
-    )
-    allowed_hosts: list[str] = Field(
-        default_factory=lambda: ["localhost", "127.0.0.1"],
-        description="Accepted Host headers; localhost is always allowed for probes",
-    )
     otlp_endpoint: str | None = Field(
         default=None,
         description="OTLP/HTTP traces endpoint; tracing is off when unset",
@@ -119,11 +129,39 @@ class Settings(BaseSettings):
         ge=0,
         description="Seconds to reuse the last readiness result",
     )
-    postgres_raw: PostgresRawSettings | None = None
+    encryption_key: SecretStr | None = Field(
+        default=None,
+        description="Encrypts stored tokens and login cookies; 64 hexadecimal characters",
+    )
+    encryption_key_previous: SecretStr | None = Field(
+        default=None,
+        description="Former encryption key, still accepted for decryption during a rotation",
+    )
     postgres_orm: PostgresOrmSettings | None = None
-    clickhouse: ClickHouseSettings | None = None
-    mongodb: MongoDBSettings | None = None
-    redis: RedisSettings | None = None
+    keycloak: KeycloakSettings | None = None
+    session: SessionSettings = SessionSettings()
+    sites: dict[str, SiteSettings] = Field(default_factory=dict)
+
+    @field_validator("encryption_key", "encryption_key_previous")
+    @classmethod
+    def check_key(cls, value: SecretStr | None) -> SecretStr | None:
+        """Require a 32-byte key in hexadecimal form."""
+        if value is not None and not re.fullmatch(r"[0-9a-f]{64}", value.get_secret_value()):
+            raise ValueError("must be 64 lowercase hexadecimal characters")
+        return value
+
+    @model_validator(mode="after")
+    def check_sites(self) -> Self:
+        """Require everything a site needs, and one client and host per site."""
+        if not self.sites:
+            return self
+        for name in ("postgres_orm", "keycloak", "encryption_key"):
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} is required when sites are configured")
+        for name in ("host", "client_id"):
+            if len({getattr(site, name) for site in self.sites.values()}) != len(self.sites):
+                raise ValueError(f"every site needs its own {name}")
+        return self
 
     @property
     def resolved_log_format(self) -> Literal["json", "console"]:
@@ -158,6 +196,8 @@ def env_fields(
         section = nested_model(field)
         if section is None:
             yield variable, field
+        elif get_origin(field.annotation) is dict:
+            yield from env_fields(section, f"{variable}__<NAME>__")
         else:
             yield from env_fields(section, f"{variable}__")
 

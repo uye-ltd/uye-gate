@@ -8,7 +8,10 @@ from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-UNTRACED_URLS: Final[str] = "/live,/ready,/metrics"
+# Spans record query strings, and the login routes carry codes and states there.
+UNTRACED_URLS: Final[str] = (
+    "/live$,/ready$,/metrics$,^[a-z]+://[^/]*/auth/,^[a-z]+://[^/]*/internal/"
+)
 
 
 def configure_tracing(

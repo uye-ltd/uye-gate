@@ -1,52 +1,105 @@
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Final
+from typing import Final
 
 import pytest
-from fastapi import Depends, FastAPI
-from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from app.api.dependencies.config import get_config
-from app.api.dependencies.storage import get_storage
 from app.config import Settings, load_settings
 from app.config.settings import env_fields
-from app.infra.storage.base import StorageManager
-from app.main import create_app
 
 ENV_EXAMPLE: Final[Path] = Path(__file__).parents[2] / ".env.example"
 
 
-def add_probe(application: FastAPI) -> None:
-    """Add a route that exposes the application's bound settings and storage identity."""
+KEY = "ab" * 32
 
-    @application.get("/_probe")
-    def probe(
-        config: Annotated[Settings, Depends(get_config)],
-        storage: Annotated[StorageManager, Depends(get_storage)],
-    ) -> dict[str, str]:
-        return {"name": config.name, "storage": str(id(storage))}
+SITE: Final[Mapping[str, str]] = {
+    "APP_POSTGRES_ORM__DSN": "postgresql+psycopg://user:hunter2@db/gate",
+    "APP_ENCRYPTION_KEY": KEY,
+    "APP_KEYCLOAK__ISSUER": "https://auth.example.test/realms/uye",
+    "APP_KEYCLOAK__INTERNAL_URL": "http://keycloak:8080/realms/uye",
+    "APP_SITES__LEXIKON__HOST": "lexikon.example.test",
+    "APP_SITES__LEXIKON__UPSTREAM": "http://lexikon-api:8000",
+    "APP_SITES__LEXIKON__CLIENT_ID": "lexikon",
+    "APP_SITES__LEXIKON__CLIENT_SECRET": "hunter2",
+}
 
 
-def test_settings_use_code_defaults_and_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    defaults = load_settings()
-    assert defaults.name == "FastAPI App"
-    assert defaults.log_level == "INFO"
-    assert defaults.postgres_orm is None
-    assert defaults.allowed_hosts == ["localhost", "127.0.0.1"]
+def test_defaults_need_no_environment() -> None:
+    settings = load_settings()
 
-    monkeypatch.setenv("APP_NAME", "From environment")
-    monkeypatch.setenv("APP_CLICKHOUSE__HOST", "clickhouse")
-    monkeypatch.setenv("APP_CLICKHOUSE__PORT", "9000")
-    monkeypatch.setenv("APP_REDIS__DSN", "redis://user:hunter2@redis:6379/0")
-    configured = load_settings()
+    assert settings.name == "UYE Gate"
+    assert settings.log_level == "INFO"
+    assert settings.postgres_orm is None
+    assert settings.sites == {}
+    assert settings.session.lifetime == 30 * 86400
 
-    assert configured.name == "From environment"
-    assert configured.clickhouse is not None
-    assert configured.clickhouse.port == 9000
-    assert configured.redis is not None
-    assert configured.redis.dsn.get_secret_value().endswith("@redis:6379/0")
-    assert "hunter2" not in repr(configured)
+
+def test_sites_need_only_environment_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    second = {
+        "APP_SITES__PRESS__HOST": "press.example.test",
+        "APP_SITES__PRESS__UPSTREAM": "http://press:8000",
+        "APP_SITES__PRESS__CLIENT_ID": "press",
+        "APP_SITES__PRESS__CLIENT_SECRET": "hunter2",
+        "APP_SITES__PRESS__MAX_BODY_BYTES": "31457280",
+    }
+    for name, value in {**SITE, **second}.items():
+        monkeypatch.setenv(name, value)
+
+    settings = load_settings()
+
+    assert set(settings.sites) == {"lexikon", "press"}
+    assert settings.sites["lexikon"].max_body_bytes == 1024 * 1024
+    assert settings.sites["press"].max_body_bytes == 30 * 1024 * 1024
+    assert "hunter2" not in repr(settings)
+    assert KEY not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"APP_POSTGRES_ORM__DSN": None}, "postgres_orm is required"),
+        ({"APP_ENCRYPTION_KEY": None}, "encryption_key is required"),
+        ({"APP_ENCRYPTION_KEY": "hunter2"}, "64 lowercase hexadecimal"),
+        ({"APP_ENCRYPTION_KEY_PREVIOUS": "hunter2"}, "64 lowercase hexadecimal"),
+        ({"APP_KEYCLOAK__ISSUER": "https://auth.example.test/"}, "issuer"),
+        ({"APP_SITES__LEXIKON__HOST": "https://lexikon.example.test"}, "host"),
+        ({"APP_SITES__LEXIKON__HOST": "Lexikon.example.test"}, "host"),
+        ({"APP_SITES__LEXIKON__UPSTREAM": "http://lexikon-api:8000/api"}, "upstream"),
+        ({"APP_SITES__LEXIKON__CLIENT_SECRET": ""}, "client_secret"),
+        ({"APP_SITES__LEXIKON__CLIENT_SECRET": None}, "client_secret"),
+    ],
+)
+def test_incomplete_sites_stop_the_start_without_showing_secrets(
+    monkeypatch: pytest.MonkeyPatch, changes: Mapping[str, str | None], message: str
+) -> None:
+    for name, value in {**SITE, **changes}.items():
+        if value is not None:
+            monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=message) as error:
+        load_settings()
+
+    assert "hunter2" not in str(error.value)
+    assert KEY not in str(error.value)
+
+
+@pytest.mark.parametrize("shared", ["HOST", "CLIENT_ID"])
+def test_sites_share_neither_host_nor_client(monkeypatch: pytest.MonkeyPatch, shared: str) -> None:
+    second = {
+        "APP_SITES__PRESS__HOST": "press.example.test",
+        "APP_SITES__PRESS__UPSTREAM": "http://press:8000",
+        "APP_SITES__PRESS__CLIENT_ID": "press",
+        "APP_SITES__PRESS__CLIENT_SECRET": "x",
+        f"APP_SITES__PRESS__{shared}": SITE[f"APP_SITES__LEXIKON__{shared}"],
+    }
+    for name, value in {**SITE, **second}.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match="every site needs its own"):
+        load_settings()
 
 
 def test_process_environment_overrides_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,40 +123,9 @@ def test_environment_derived_defaults() -> None:
     assert Settings(environment="production", docs_enabled=True).resolved_docs_enabled is True
 
 
-def test_settings_and_storage_are_bound_per_application() -> None:
-    first = create_app(Settings(environment="test", name="First"))
-    second = create_app(Settings(environment="test", name="Second"))
-    add_probe(first)
-    add_probe(second)
-
-    with (
-        TestClient(first, base_url="http://localhost") as first_client,
-        TestClient(second, base_url="http://localhost") as second_client,
-    ):
-        first_probe = first_client.get("/_probe").json()
-        second_probe = second_client.get("/_probe").json()
-
-    assert first_probe["name"] == "First"
-    assert second_probe["name"] == "Second"
-    assert first_probe["storage"] != second_probe["storage"]
-    assert not first.dependency_overrides
-    assert not second.dependency_overrides
-
-
-def test_lifespan_preserves_test_dependency_overrides() -> None:
-    application = create_app(Settings(environment="test"))
-    replacement = Settings(environment="test", name="Overridden")
-    application.dependency_overrides[get_config] = lambda: replacement
-    add_probe(application)
-
-    with TestClient(application, base_url="http://localhost") as client:
-        assert client.get("/_probe").json()["name"] == "Overridden"
-
-    assert application.dependency_overrides[get_config]() is replacement
-
-
 def test_env_example_documents_every_setting() -> None:
-    documented = set(re.findall(r"^#? ?(APP_[A-Z_]+)=", ENV_EXAMPLE.read_text(), re.MULTILINE))
+    example = ENV_EXAMPLE.read_text().replace("__LEXIKON__", "__<NAME>__")
+    documented = set(re.findall(r"^#? ?(APP_[A-Z_<>]+)=", example, re.MULTILINE))
     settings = {name for name, _ in env_fields()}
 
     assert settings - documented == set(), "add new settings to .env.example"

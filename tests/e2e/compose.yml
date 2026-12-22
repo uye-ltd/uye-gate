@@ -1,0 +1,47 @@
+# Added to the Compose file of infra-keycloak by run.sh. Paths are absolute: Compose resolves
+# relative ones from the directory of the first file.
+x-gate: &gate
+  image: uye-gate:e2e
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    APP_ENVIRONMENT: production
+    # The most talkative level: run.sh searches these logs for secrets.
+    APP_LOG_LEVEL: DEBUG
+    APP_ENCRYPTION_KEY: ${GATE_ENCRYPTION_KEY}
+    APP_POSTGRES_ORM__DSN: postgresql+psycopg://uye_gate_app:${GATE_APP_PASSWORD}@postgres:5432/uye_gate
+    APP_POSTGRES_ORM__MIGRATION_DSN: postgresql+psycopg://uye_gate_owner:${GATE_OWNER_PASSWORD}@postgres:5432/uye_gate
+    APP_KEYCLOAK__ISSUER: https://auth.uye.rocks/realms/uye
+    APP_KEYCLOAK__INTERNAL_URL: http://keycloak:8080/realms/uye
+    APP_SITES__LEXIKON__HOST: lexikon.uye.rocks
+    APP_SITES__LEXIKON__UPSTREAM: http://lexikon-api:8000
+    APP_SITES__LEXIKON__CLIENT_ID: lexikon
+    APP_SITES__LEXIKON__CLIENT_SECRET: ${LEXIKON_CLIENT_SECRET}
+    APP_SITES__LEXIKON__MAX_BODY_BYTES: "31457280"
+    FORWARDED_ALLOW_IPS: "*"
+
+services:
+  uye-gate:
+    <<: *gate
+    ports: ["127.0.0.1:${GATE_PORT}:8000"]
+
+  # A second process on the same database, as during a deploy.
+  uye-gate-second:
+    <<: *gate
+    ports: ["127.0.0.1:${GATE_SECOND_PORT}:8000"]
+
+  # Checks tokens the way the real backend must. The gate's image has Python and PyJWT.
+  lexikon-api:
+    image: uye-gate:e2e
+    init: true
+    read_only: true
+    command: [python, /backend.py]
+    volumes: ["${GATE_ROOT}/tests/e2e/backend.py:/backend.py:ro"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/live')"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

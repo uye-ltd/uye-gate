@@ -1,5 +1,5 @@
 x-app: &app
-  image: ${IMAGE_REF:-fastapi-app:dev}
+  image: ${IMAGE_REF:-uye-gate:dev}
   init: true
   env_file: .env
   read_only: true
@@ -30,7 +30,7 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 10s
+      start_period: 30s
 
   migrate:
     <<: *app

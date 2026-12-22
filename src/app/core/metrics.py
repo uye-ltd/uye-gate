@@ -35,6 +35,22 @@ DATABASE_DURATION: Final[Histogram] = Histogram(
     ["backend", "operation"],
 )
 
+KEYCLOAK_REQUESTS: Final[Counter] = Counter(
+    "app_keycloak_requests_total",
+    "Requests to Keycloak by site, operation and result",
+    ["site", "operation", "result"],
+)
+UPSTREAM_FAILURES: Final[Counter] = Counter(
+    "app_upstream_failures_total",
+    "Requests that a backend did not answer, by site and reason",
+    ["site", "reason"],
+)
+LOGINS: Final[Counter] = Counter(
+    "app_logins_total",
+    "Finished login attempts by site and result",
+    ["site", "result"],
+)
+
 
 @asynccontextmanager
 async def observe_database_operation(backend: str, operation: str) -> AsyncIterator[None]:

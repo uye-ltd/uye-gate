@@ -1,8 +1,7 @@
-site_name: fastapi-template
-site_url: https://rwrotson.github.io/fastapi-template/
-site_description: A production-ready FastAPI application template
-repo_url: https://github.com/rwrotson/fastapi-template
-repo_name: rwrotson/fastapi-template
+site_name: uye-gate
+site_description: Login gateway that keeps Keycloak tokens on the server and proxies site APIs
+repo_url: https://github.com/uye-ltd/uye-gate
+repo_name: uye-ltd/uye-gate
 edit_uri: edit/main/docs/
 
 exclude_docs: |
@@ -18,7 +17,6 @@ nav:
   - Home: index.md
   - Getting Started: getting_started.md
   - Architecture: architecture.md
-  - Storage: storage.md
   - Observability: observability.md
   - Deployment: deployment.md
   - Notes: notes.md
