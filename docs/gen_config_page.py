@@ -2,7 +2,7 @@ import html
 import json
 import re
 from collections.abc import Iterator
-from typing import Final, TypeAliasType
+from typing import Final, TypeAliasType, get_origin
 
 import mkdocs_gen_files
 from pydantic import BaseModel, SecretStr
@@ -13,7 +13,7 @@ from app.config.settings import Settings, env_fields, nested_model
 PREFIX: Final[str] = "APP_"
 
 DOCKER_VARIABLES: Final[tuple[tuple[str, str, str], ...]] = (
-    ("IMAGE_REF", "fastapi-app:dev", "Image that `compose.yml` runs; use a released GHCR tag"),
+    ("IMAGE_REF", "uye-gate:dev", "Image that `compose.yml` runs; use a released GHCR tag"),
     ("APP_PORT", "8000", "Host port bound on 127.0.0.1"),
     ("FORWARDED_ALLOW_IPS", "*", "Proxies uvicorn trusts for `X-Forwarded-*` headers"),
 )
@@ -58,7 +58,7 @@ lines = [
     "",
     "This page is generated from `app.config.Settings`. Values are read from `APP_*` "
     "environment variables and `.env`; the process environment wins. Lists use JSON. "
-    "Nested storage settings use `__`, for example `APP_REDIS__DSN`.",
+    "Nested settings use `__`, for example `APP_POSTGRES_ORM__DSN`.",
     "",
     "## Application",
     "",
@@ -74,11 +74,13 @@ for name, field in Settings.model_fields.items():
     if section is None:
         continue
     lines += ["", f"## `{name}`", "", (section.__doc__ or "").strip(), ""]
-    lines += [
-        "Enabled when its required value is set. Install the matching extra first.",
-        "",
-    ]
-    lines += table(env_fields(section, f"{PREFIX}{name.upper()}__"))
+    if field.default is None:
+        lines += ["Required when a site is configured.", ""]
+    prefix = f"{PREFIX}{name.upper()}__"
+    if get_origin(field.annotation) is dict:
+        prefix += "<NAME>__"
+        lines += ["Every name adds one entry, for example `LEXIKON`.", ""]
+    lines += table(env_fields(section, prefix))
 
 lines += [
     "",

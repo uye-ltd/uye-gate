@@ -5,23 +5,18 @@
 Install uv (it provides the Python version in `.python-version`), then:
 
 ```bash
-cp .env.example .env
 uv sync --all-extras --all-groups
 uv run poe serve
+curl http://127.0.0.1:8000/live
 ```
 
-Open <http://127.0.0.1:8000/docs> or try:
+Without a site the gate serves only its probes. For a real login run the end-to-end test, which starts Keycloak with the realm files of `infra-keycloak`, a database, the gate and a small backend:
 
 ```bash
-curl http://127.0.0.1:8000/live
-curl http://127.0.0.1:8000/ready
-curl http://127.0.0.1:8000/api/v1/examples/Ada
-curl -X POST http://127.0.0.1:8000/api/v1/examples/tasks -H 'Content-Type: application/json' -d '{"message":"hello"}'
+tests/e2e/run.sh ../infra-keycloak
 ```
 
-The example task only logs the message after the response; it does not persist work.
-
-To try the persistent notes example, start PostgreSQL with `docker compose -f compose.yml -f compose.dev.yml --profile postgres up -d postgres`, install the `postgres-orm` extra, set `APP_POSTGRES_ORM__DSN=postgresql+psycopg://app:app@localhost:5432/app`, run `uv run poe migrate`, and start the app. `POST /api/v1/notes` accepts `{"content":"hello"}` and returns an ID for `GET /api/v1/notes/{note_id}`. These routes return 503 when PostgreSQL ORM is not configured, and an unknown ID returns a 404 problem response.
+A browser cannot use the gate without TLS and the public host name, because `__Host-` cookies are `Secure` and the redirect URI is exact.
 
 ## Quality checks
 
@@ -36,8 +31,6 @@ uv run poe agent-docs <path>   # agent docs (docs/agents/) that apply to a path
 
 Tests run in parallel (pytest-xdist) and in random order (pytest-randomly prints the seed; reproduce a failure with `uv run poe test-fast -p randomly --randomly-seed=<seed>`). Sockets are blocked (pytest-socket). Integration tests need a migrated database and are collected only with `--live`: run `APP_POSTGRES_ORM__DSN=... uv run poe test-live`. Without the variable, `test-live` fails with a usage error; `poe test` does not collect them.
 
-## Add a route
+## Add behaviour
 
-Put transport-independent business rules, types, and use cases in `src/app/services/`. Create a thin router under `src/app/api/v1/` with Pydantic request and response models, then include it in the versioned router in `src/app/api/v1/__init__.py`. If the use case needs storage, define its port beside the use case and wire an infrastructure adapter through `src/app/api/dependencies/`. Raise a service error such as `NotFoundError` for expected failures; the error handlers turn it into a problem response. See the [architecture guide](architecture.md) for the import rules and request flow.
-
-The `get_current_principal` dependency in `src/app/api/v1/auth.py` returns 401 until you implement authentication. Use it on protected routes only after defining a real identity provider and authorization rules.
+Put rules without transport in `src/app/services/`, calls to other systems in `src/app/infra/`, and thin routes in `src/app/api/`. Raise a service error for an expected failure; `src/app/api/errors.py` turns it into a problem response. A new login or proxy rule needs a test that fails without it.

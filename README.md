@@ -1,21 +1,159 @@
-# fastapi-template
+# uye-gate
 
-A GitHub template for a typed FastAPI service. It starts without a database and provides optional async clients for PostgreSQL, ClickHouse, MongoDB, and Redis.
+The login gateway of the UYE sites. It signs users in with Keycloak, keeps their tokens on the server and forwards `/api/*` to the backend of the site. The browser holds only an opaque session cookie.
 
-## What Is Included
+- Every site has its own host name, Keycloak client and backend. Another site needs configuration only.
+- **The backend decides about access.** The gate attaches the user's Keycloak access token when there is a session and forwards the request anonymously when there is none. It never evaluates roles.
+- Rollout order and server setup live in `infra-keycloak`, `infra-ansible`, `infra-postgres` and `infra-edge`.
 
-- FastAPI app factory, Pydantic Settings, JSON logs with request and trace IDs, Prometheus metrics, optional OpenTelemetry traces
-- `/api/v1` example routes, an optional transactional PostgreSQL notes example, `/live` and dependency-aware `/ready`, RFC 9457 problem details for errors, OpenAPI at `/docs` outside production
-- Strict MyPy, Ruff, import-linter layer contracts, pytest with a 95% coverage gate, parallel (xdist) random-order runs, and sockets blocked outside live tests, a lowest-dependency test job, uv, poethepoet, pre-commit, Commitizen
-- Multi-stage Docker image with cached dependency layers, hot reload Compose with optional database profiles, VPS Compose with log rotation and a migration service
-- Release images for amd64 and arm64 on GHCR, ProperDocs reference on GitHub Pages
+## Routes
+
+| Route | Meaning |
+| --- | --- |
+| `GET /auth/login?next=/path` | Redirects to Keycloak. `next` must be a path of the site; anything else becomes `/` |
+| `GET /auth/callback` | Redeems the code, sets the session cookie, redirects to `next`, or to `/?login_error=<reason>` |
+| `POST /auth/logout` | Ends the session here and in Keycloak, and with it those of the other sites. Always `204`; repeating it is harmless |
+| `ANY /api/*` | Forwarded unchanged to the backend, streamed in both directions. No WebSockets |
+| `POST /internal/backchannel-logout` | For Keycloak only, on the container network |
+| `GET /live`, `/ready`, `/metrics` | Probes and Prometheus metrics, on any host name |
+
+`login_error` is `denied` (the user cancelled), `expired` (stale or foreign callback), `failed` (refused by Keycloak or invalid) or `unavailable` (Keycloak or the database is down). A page must show it and wait for the user: starting a new login by itself would loop.
+
+A login is an ordinary navigation to `/auth/login`, not a `fetch`. Logout is `fetch("/auth/logout", {method: "POST"})` followed by a reload.
+
+### Answers of the gate
+
+Errors of the gate are `application/problem+json`; `type` tells them apart from answers of the backend, which pass through unchanged, `401` and `403` included.
+
+| Status | `type` | Cause |
+| --- | --- | --- |
+| 400 | `urn:uye-gate:invalid-request` | Dot segments, backslashes or control characters in the path |
+| 403 | `urn:uye-gate:cross-origin` | A state-changing request that no page of the site sent |
+| 413 | `urn:uye-gate:body-too-large` | Body above the limit of the site |
+| 421 | `urn:uye-gate:unknown-site` | Host name without a site |
+| 502 | `urn:uye-gate:backend-unavailable` | The backend cannot be reached or broke off before it answered |
+| 503 | `urn:uye-gate:identity-unavailable` | Keycloak is needed and does not respond |
+| 503 | `urn:uye-gate:sessions-unavailable` | The database does not respond |
+| 504 | `urn:uye-gate:backend-timeout` | The backend was silent for too long |
+
+A `503` carries `Retry-After: 5`. It does not mean that the user is signed out.
+
+### When something is down
+
+| Situation | Signed-in user | Anonymous user |
+| --- | --- | --- |
+| Keycloak down, access token still valid | Works until the token expires, at most 5 minutes | Works; login shows `unavailable` or Keycloak's own error |
+| Keycloak down, access token expired | `503`; the session is kept and works again afterwards | Works |
+| Keycloak refuses the renewal (logout, disabled user, expired session) | The session is deleted, the request continues anonymously, the cookie is cleared | — |
+| Keycloak rejects the gate's own client credentials | As Keycloak down, and `error` in the log | Works; login shows `unavailable` |
+| Database down | `503` | Works; login shows `unavailable` |
+| Backend down | `502` | `502` |
+
+## Sessions and security
+
+- Authorization code flow with PKCE S256, `state` and `nonce`. The gate checks signature (RS256 only), issuer, audience, authorized party, lifetimes, nonce and `iss` of the callback.
+- Cookies `__Host-uye-session` and, during a login, `__Host-uye-login`: `Secure`, `HttpOnly`, `SameSite=Lax`, no `Domain`. The login cookie is encrypted and lives for 30 minutes.
+- The database holds a SHA-256 hash of the session ID and the encrypted tokens. A copy of it lets nobody in.
+- A session ends after 30 days, or earlier when the Keycloak session does. Expired rows are deleted every hour.
+- An access token is renewed 30 seconds before it expires. Parallel requests share one renewal, and a row lock serializes two processes, so refresh token rotation is safe.
+- A role change or a disabled account takes effect with the next renewal, within 5 minutes. A logout in Keycloak ends the session at once through the back channel.
+- State-changing requests need the site's own `Origin` or `Sec-Fetch-Site: same-origin`. Clients that send neither get `403`.
+- The backend never receives the gate's cookies or client-supplied `Authorization`, identity and forwarding headers. Other cookies pass. The gate sets `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, `X-Request-ID` and trace headers.
+- Logs contain route templates, never query strings, cookies, codes or tokens. `/auth/*` and `/internal/*` are not traced.
+
+## Runtime contract
+
+### Deployment
+
+| Item | Value |
+| --- | --- |
+| Image | `ghcr.io/uye-ltd/uye-gate`, linux/amd64, one process, user 10001, read-only root with a `/tmp` tmpfs |
+| Port | 8000 in the container, `127.0.0.1:8017` on the host |
+| Health | `/live` for the container, `/ready` for traffic (`503` while the database is down) |
+| Networks | Keycloak's network, where the gate needs the alias `uye-gate`; the database network; a network with the backends |
+| Database | A tenant `uye_gate`: a role without DDL for the service, the schema owner for migrations. About 10 connections. Transaction pooling is fine for the service, not for migrations |
+| Migrations | Run at container start when `APP_POSTGRES_ORM__MIGRATION_DSN` is set; the service process does not keep that variable |
+
+### Environment
+
+| Variable | Value |
+| --- | --- |
+| `APP_ENVIRONMENT` | `production` |
+| `APP_ENCRYPTION_KEY` | Secret, see [Credentials](#credentials) |
+| `APP_ENCRYPTION_KEY_PREVIOUS` | Secret, only during a key rotation |
+| `APP_KEYCLOAK__ISSUER` | `https://auth.uye.rocks/realms/uye` |
+| `APP_KEYCLOAK__INTERNAL_URL` | `http://keycloak:8080/realms/uye` |
+| `APP_POSTGRES_ORM__DSN` | Secret. Service role |
+| `APP_POSTGRES_ORM__MIGRATION_DSN` | Secret. Schema owner, direct connection |
+| `APP_POSTGRES_ORM__MAX_OVERFLOW` | `5`, for 10 connections with the default pool |
+| `APP_SITES__LEXIKON__HOST` | `lexikon.uye.rocks` |
+| `APP_SITES__LEXIKON__UPSTREAM` | `http://lexikon-api:8000` |
+| `APP_SITES__LEXIKON__CLIENT_ID` | `lexikon` |
+| `APP_SITES__LEXIKON__CLIENT_SECRET` | Secret. Equals `LEXIKON_CLIENT_SECRET` of `infra-keycloak` |
+| `FORWARDED_ALLOW_IPS` | `*`, because only the edge reaches the loopback port |
+| `APP_OTLP_ENDPOINT` | Optional trace endpoint |
+
+[.env.example](.env.example) lists every setting with its default. The gate refuses to start with an incomplete site.
+
+### Edge
+
+- Send `/auth/` and `/api/` of the site to the gate, with the original `Host`. Never route `/internal/`, `/metrics`, `/live` or `/ready`.
+- Overwrite `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- Do not log the query string of `/auth/`: the callback carries a one-time code.
+- Allow bodies up to the limit of the site and do not retry requests. For streaming, switch response buffering off.
+- API tokens of the site itself, such as `Bearer lx_…`, must go to the backend directly: the gate removes every incoming `Authorization`.
+
+### Backend
+
+- Verify the access token on every request: RS256, keys from `http://keycloak:8080/realms/uye/protocol/openid-connect/certs`, `iss` equal to the issuer, `aud` containing the audience of the site (`lexikon-api`), and `exp`.
+- Identify users by `sub`. Never use `email` as a key; trust it only when `email_verified` is `true`.
+- Read access from the claim `roles`. It is absent when the user has none. Answer `401` without a token and `403` without the role.
+- Refuse a token with a wrong audience, also from the container network. Ignore identity headers.
+- Be reachable only through the gate and, if the site has API tokens, the edge.
+
+### Add a site
+
+1. Add a client with its audience and roles to `infra-keycloak`. The redirect URI is `https://<host>/auth/callback`, the back-channel logout URL `http://uye-gate:8000/internal/backchannel-logout`.
+2. Add `APP_SITES__<NAME>__HOST`, `__UPSTREAM`, `__CLIENT_ID` and `__CLIENT_SECRET`, and connect the gate to the network of the backend.
+3. If needed, set `__MAX_BODY_BYTES` (a 25 MiB upload needs about `27262976` because of the multipart envelope), `__RESPONSE_TIMEOUT` and `__ACR_VALUES`.
+4. Route `/auth/` and `/api/` of the host at the edge.
+
+## Credentials
+
+Secrets are `SecretStr` values, masked in logs and reprs. Keep them in the deployment secret store or the untracked `.env`, never in the repository.
+
+| Variable | How to obtain it |
+| --- | --- |
+| `APP_ENCRYPTION_KEY` | `openssl rand -hex 32` |
+| `APP_SITES__<NAME>__CLIENT_SECRET` | `openssl rand -hex 32`; give the same value to the client in Keycloak |
+| `APP_POSTGRES_ORM__DSN` | `postgresql+psycopg://USER:PASSWORD@HOST:PORT/uye_gate` with the service role of the tenant |
+| `APP_POSTGRES_ORM__MIGRATION_DSN` | The same with the owner role and the direct address of PostgreSQL |
+
+**Rotate the encryption key:** move the value to `APP_ENCRYPTION_KEY_PREVIOUS`, set a new `APP_ENCRYPTION_KEY` and restart. Stored tokens are encrypted anew at their next renewal. Remove the previous key after 30 days. After a leak, set a new key without the previous one: every user has to sign in again.
+
+**Rotate a client secret:** change it in Keycloak and here together. In between, renewals fail as if Keycloak were down and sessions survive.
+
+## Development
+
+```bash
+uv sync --all-extras --all-groups
+uv run poe check        # format check, lint, import contracts, type check, tests
+uv run poe quick        # lint, import contracts, type check
+uv run poe test-live    # tests/integration against PostgreSQL (needs APP_POSTGRES_ORM__DSN)
+uv run poe fmt          # rewrite formatting
+uv run pre-commit install
+
+tests/e2e/run.sh ../infra-keycloak    # a real Keycloak with the realm files; about 3 minutes
+```
+
+The end-to-end test uses its own Compose project, random secrets and the ports 18116–18118 and 18125 (`TEST_KEYCLOAK_PORT`, `TEST_GATE_PORT`, `TEST_GATE_SECOND_PORT`, `TEST_MAILPIT_PORT`). See [getting started](docs/getting_started.md) and [architecture](docs/architecture.md). [AGENTS.md](AGENTS.md) holds the rules for coding agents.
 
 ## Stack
 
 - **[FastAPI](https://fastapi.tiangolo.com/)** + **[Uvicorn](https://www.uvicorn.org/)** — async web framework and server
 - **[Pydantic Settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)** — environment-based configuration
 - **[structlog](https://www.structlog.org/)** — structured JSON logs; console output in development
-- **[SQLAlchemy](https://www.sqlalchemy.org/)** + **[Alembic](https://alembic.sqlalchemy.org/)** — optional PostgreSQL ORM and migrations
+- **[SQLAlchemy](https://www.sqlalchemy.org/)** + **[Alembic](https://alembic.sqlalchemy.org/)** — PostgreSQL sessions and migrations
 - **[Prometheus client](https://prometheus.github.io/client_python/)** + **[OpenTelemetry](https://opentelemetry.io/)** — metrics and optional traces
 - **[uv](https://docs.astral.sh/uv/)** — package management and build backend
 - **[Ruff](https://docs.astral.sh/ruff/)** — linting and formatting
@@ -26,146 +164,11 @@ A GitHub template for a typed FastAPI service. It starts without a database and 
 - **[commitizen](https://commitizen-tools.github.io/commitizen/)** — Conventional Commits + automated versioning and CHANGELOG
 - **[ProperDocs](https://properdocs.org/)** + **[Material for MkDocs](https://squidfunk.github.io/mkdocs-material/)** — documentation site
 
-## Requirements
-
-- Python 3.14+ (uv installs the version from `.python-version`)
-- [uv](https://docs.astral.sh/uv/)
-- Docker with Compose, optional, for containers and local databases
-
-## Getting Started
-
-
-```bash
-cp .env.example .env
-uv sync --all-extras --all-groups
-uv run poe serve
-curl http://127.0.0.1:8000/live
-curl http://127.0.0.1:8000/ready
-curl http://127.0.0.1:8000/api/v1/examples/Ada
-```
-
-`--all-extras` installs every optional integration. Install only the extras a service uses, for example `uv sync --extra postgres-orm`. Each enabled backend requires its matching extra; see [storage](docs/storage.md).
-
-## Usage
-
-```bash
-curl http://127.0.0.1:8000/live
-curl http://127.0.0.1:8000/ready
-curl http://127.0.0.1:8000/api/v1/examples/Ada
-```
-
-The OpenAPI schema is served at `/docs` outside production. See [architecture](docs/architecture.md) for the request flow and [storage](docs/storage.md) for the optional backends.
-
-## Architecture
-
-HTTP routes call use cases in `app.services`; infrastructure implements service ports and is wired through HTTP dependencies. Import contracts enforce these boundaries. The notes example includes a port, PostgreSQL adapter, and transaction; see [architecture](docs/architecture.md).
-
-## Development
-
-Run development tasks with [poethepoet](https://poethepoet.natn.io/):
-
-```bash
-uv run poe check        # format check, lint, import contracts, type check, tests
-uv run poe quick        # lint, import contracts, type check
-uv run poe test-live    # tests/integration against PostgreSQL (needs APP_POSTGRES_ORM__DSN)
-uv run poe fmt          # rewrite formatting
-uv run poe docs         # serve the docs locally (ProperDocs)
-uv run pre-commit install
-```
-
-[AGENTS.md](AGENTS.md) holds the rules for coding agents; area rules live in `docs/agents/`, which mirrors the repository tree. Claude Code hooks in `.claude/` format and autofix the Python file just edited and run `poe quick` at the end of a turn when Python files changed. Personal overrides go in `.claude/settings.local.json`, which is git-ignored.
-
-## Docs
-
-```bash
-uv run --all-extras --group docs properdocs serve
-uv run --all-extras --group docs properdocs build --strict
-```
-
-Source is in `docs/`. ProperDocs generates the API reference from public docstrings and the configuration page from `Settings`. The release workflow deploys the site to GitHub Pages.
-
-## Versioning & Changelog
-
-This template uses [Conventional Commits](https://www.conventionalcommits.org/) enforced by a `commit-msg` pre-commit hook.
-
-```bash
-uv run cz bump
-git push origin main --tags
-
-uv run cz changelog --dry-run
-```
-
-Bump type is inferred automatically: `fix:` → patch, `feat:` → minor, `feat!:` / `BREAKING CHANGE` → major (minor while the version is `0.x`). `cz bump` creates the tag locally; pushing it starts the release workflow.
-
-## Configuration
-
-`app.config.Settings` defines defaults in code and reads `APP_*` environment variables and `.env`. Storage settings are nested with `__`, for example `APP_POSTGRES_ORM__DSN`; a backend is enabled when its DSN (or ClickHouse host) is set. Secrets are `SecretStr` values; see [Credentials](#credentials). CORS defaults to no browser origins and trusted hosts default to localhost; add your external hostname to `APP_ALLOWED_HOSTS`. OpenAPI docs are disabled when `APP_ENVIRONMENT=production` unless `APP_DOCS_ENABLED=true`. See [.env.example](.env.example) and the generated configuration page in the documentation site.
-
-## Credentials
-
-Secret settings are `SecretStr` values, masked in logs and reprs. Set them in the untracked `.env` or in your deployment secret store, never in the repository. Each storage backend is enabled by its connection setting; install the matching extra first.
-
-| Variable | How to obtain it |
-| --- | --- |
-| `APP_POSTGRES_ORM__DSN` | SQLAlchemy URL of a PostgreSQL database, `postgresql+psycopg://USER:PASSWORD@HOST:5432/DB`. Create the role and database (`CREATE ROLE ... LOGIN PASSWORD '...'`; `CREATE DATABASE ... OWNER ...`), or use the managed provider's connection string with the `+psycopg` driver. Also used by Alembic migrations |
-| `APP_POSTGRES_RAW__DSN` | libpq DSN of a PostgreSQL database, `postgresql://USER:PASSWORD@HOST:5432/DB`, created the same way |
-| `APP_CLICKHOUSE__PASSWORD` | Password of the ClickHouse user named in `APP_CLICKHOUSE__USERNAME`; set it with `ALTER USER ... IDENTIFIED BY '...'` or copy it from the managed service |
-| `APP_MONGODB__DSN` | MongoDB connection string, `mongodb://USER:PASSWORD@HOST:27017/DB`; create the user with `db.createUser()` or copy the string from Atlas (Connect → Drivers) |
-| `APP_REDIS__DSN` | Redis URL, `redis://:PASSWORD@HOST:6379/0` (`rediss://` for TLS); the password is the server's `requirepass` or the managed service's access key |
-
-For local databases, `compose.dev.yml` profiles start services with the development credentials shown in `.env.example`. Do not reuse them in production. URL-encode special characters in passwords.
-
-## Project Structure
-
-```text
-src/app/services/       use cases, service types, errors, and ports for external services
-src/app/api/            HTTP routes, schemas, error handlers, auth and dependency wiring
-src/app/infra/storage/  optional client and repository adapters
-src/app/config/         Pydantic Settings with environment overrides and code defaults
-src/app/core/           logs, middleware, problem details, metrics, tracing
-migrations/             optional PostgreSQL ORM Alembic environment
-compose.yml             production VPS service and migration job
-compose.dev.yml         development override with hot reload and database profiles
-```
-
-The `BackgroundTasks` example runs in process; queued work can be lost when the process stops.
-
 ## CI/CD
 
-`.github/workflows/ci.yml` runs on every push and pull request. The `test` job runs on Ubuntu only because the service targets Linux. Jobs cover formatting, lint, import-linter contracts, strict MyPy, tests with a 95% coverage gate, tests against the lowest allowed direct dependencies, a migrated PostgreSQL integration test with `alembic check`, package, docs, and container builds with a container smoke test, a dependency audit, and an image vulnerability scan (CRITICAL/HIGH with an available fix).
+`.github/workflows/ci.yml` checks pull requests: formatting, lint, import contracts, strict MyPy, tests with 95% branch coverage, the lowest allowed dependencies, migrations and sessions on PostgreSQL, the end-to-end login, package, docs, dependency audit, and the container with a vulnerability scan.
 
-`.github/workflows/release.yml` runs on version tags (`v*`) or via `workflow_dispatch`. It runs CI first and checks that the tag matches the project version. Tags then publish an amd64/arm64 image to GHCR and the ProperDocs site to GitHub Pages; manual runs only build and scan the image. Set Pages Source to **GitHub Actions** and allow `v*` tags in the `github-pages` environment.
-
-## Docker and Deployment
-
-For hot reload, optionally with local databases:
-
-```bash
-cp .env.example .env
-docker compose -f compose.yml -f compose.dev.yml up --build
-docker compose -f compose.yml -f compose.dev.yml --profile postgres up --build
-```
-
-For a VPS, set `IMAGE_REF=ghcr.io/OWNER/REPO:0.1.0` and the production settings in `.env`, then run `docker compose pull && docker compose up -d`. Set the repository variable `UV_SYNC_EXTRAS` before tagging if the release image needs storage extras. The service binds to `127.0.0.1:8000` on the host. Put your reverse proxy in front of that address and **block `/metrics`** from public access. See the [deployment guide](docs/deployment.md).
-
-## Using This Template
-
-1. Select **Use this template** on GitHub and clone your new repository.
-2. Change the distribution name in `pyproject.toml` and `DISTRIBUTION` in `src/app/main.py`, the project title in README and `properdocs.yml`, `APP_NAME`, and the GitHub URLs. Rename the `app` package only if your project needs a unique import name, and then update `module-name`, imports, import-linter, coverage, MyPy, and documentation generation together.
-3. Choose storage extras, add your own API routers and models, and configure secrets in `.env` or your deployment secret store. Keep `.env` untracked.
-4. Configure GitHub Pages to use GitHub Actions. A `v*` tag runs CI (including a container smoke test), checks the tag against the project version, then publishes the docs and a GHCR image; manual release runs only build and scan the image. The VPS pull and Compose restart are manual.
-
-See the [renaming checklist](docs/notes.md#renaming-the-template) for every file that carries the project name.
-
-### Remove the Examples
-
-The examples are meant to be copied, then deleted. When your first real feature exists, remove:
-
-- greeting: `src/app/services/greeting.py`, `src/app/api/v1/examples.py`, its `include_router` line in `src/app/api/v1/__init__.py`, and the `/examples` assertions in `tests/api/test_app.py` and `tests/api/test_errors.py`
-- notes: `src/app/services/notes.py`, `src/app/infra/storage/notes.py`, `src/app/api/dependencies/notes.py`, `src/app/api/v1/notes.py`, its `include_router` line, `migrations/versions/0001_example_notes.py`, the `NoteRow` import in `migrations/env.py`, the note fakes in `tests/fakes.py`, `tests/contracts/note_unit_of_work.py`, the `test_notes.py` files under `tests/services/`, `tests/api/`, and `tests/infra/`, and the note tests in `tests/integration/`
-- the matching sections in `docs/architecture.md`, `docs/storage.md`, and `docs/getting_started.md`
-
-Then run `uv run poe check`.
+`.github/workflows/deploy.yml` releases every push to `main`. It repeats the checks, pushes the image with the commit SHA as its tag, signs the digest with cosign (keyless) and then moves `latest` to it. The image is a single manifest with the label `org.opencontainers.image.revision`. CI never connects to the server; the executor there verifies all of this and installs the image. See [deployment](docs/deployment.md).
 
 ## Author
 
