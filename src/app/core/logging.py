@@ -28,7 +28,8 @@ def configure_logging(level: str, fmt: Literal["json", "console"] = "json") -> N
 
     renderer: structlog.types.Processor
     if fmt == "console":
-        renderer = structlog.dev.ConsoleRenderer()
+        # Rich tracebacks would print local variables, which can hold tokens.
+        renderer = structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)
     else:
         shared_processors.append(structlog.processors.format_exc_info)
         renderer = structlog.processors.JSONRenderer()
@@ -47,6 +48,10 @@ def configure_logging(level: str, fmt: Literal["json", "console"] = "json") -> N
         logger.handlers.clear()
         logger.propagate = True
         logger.setLevel(logging.NOTSET)
+
+    # The HTTP client logs addresses with query strings, and request headers at DEBUG.
+    for name in ("httpx2", "httpcore2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # RequestMiddleware writes the access log; silence uvicorn's copy even without --no-access-log.
     access = logging.getLogger("uvicorn.access")

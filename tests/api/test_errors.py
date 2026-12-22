@@ -1,11 +1,11 @@
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.api.errors import status_for_error
-from app.services.errors import ConflictError, NotFoundError, ServiceError
+from app.api.errors import http_error, service_error, status_for_error
+from app.services.errors import IdentityUnavailableError, ServiceError, UnknownSiteError
 
 
 def log_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
@@ -13,34 +13,11 @@ def log_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
     return [record.msg for record in caplog.records if isinstance(record.msg, dict)]
 
 
-def test_validation_error_is_problem_json(client: TestClient) -> None:
-    response = client.post("/api/v1/examples/tasks", json={"message": ""})
-
-    assert response.status_code == 422
-    assert response.headers["Content-Type"] == "application/problem+json"
-    problem = response.json()
-    assert problem["title"] == "Unprocessable Content"
-    assert problem["instance"] == "/api/v1/examples/tasks"
-    assert problem["request_id"] == response.headers["X-Request-ID"]
-    assert problem["errors"][0]["loc"] == ["body", "message"]
-
-
 def test_unknown_route_is_problem_json(client: TestClient) -> None:
     response = client.get("/missing")
 
     assert response.status_code == 404
     assert response.json()["title"] == "Not Found"
-
-
-def test_service_conflict_maps_to_409(app: FastAPI, client: TestClient) -> None:
-    @app.get("/conflict")
-    async def conflict() -> None:
-        raise ConflictError("already exists")
-
-    response = client.get("/conflict")
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "already exists"
 
 
 def test_unhandled_error_is_logged_once_with_request_id(
@@ -75,28 +52,24 @@ def test_access_log_skips_probes_and_records_client(
     caplog.clear()
     client.get("/live")
     client.get("/ready")
-    client.get("/api/v1/examples/Ada")
+    client.get("/api/v1/words?q=private")
 
     access = [e for e in log_events(caplog) if e["event"] == "http_request"]
-    assert [event["route"] for event in access] == ["/api/v1/examples/{name}"]
+    assert [event["route"] for event in access] == ["/api/{path}"]
     assert access[0]["client"] == "testclient"
+    assert "private" not in caplog.text
 
 
 def test_status_for_error_resolves_subclasses() -> None:
-    class MissingNoteError(NotFoundError):
-        pass
-
-    assert status_for_error(MissingNoteError("x")) == 404
-    assert status_for_error(ConflictError("x")) == 409
-    assert status_for_error(ServiceError("x")) == 500
+    assert status_for_error(IdentityUnavailableError()) == 503
+    assert status_for_error(UnknownSiteError()) == 421
+    assert status_for_error(ServiceError()) == 500
 
 
-def test_documented_problem_statuses_have_handlers(app: FastAPI) -> None:
-    handled = {404, 409, 422, 500, 503}
-    for path, item in app.openapi()["paths"].items():
-        for operation in item.values():
-            statuses = {int(status) for status in operation["responses"] if status.isdigit()}
-            errors = {status for status in statuses if status >= 400}
-            assert errors <= handled, path
-            if path.startswith("/api/v1"):
-                assert {422, 500, 503} <= errors, path
+async def test_handlers_reject_other_exceptions() -> None:
+    request = Request({"type": "http", "path": "/", "headers": []})
+
+    with pytest.raises(TypeError):
+        await http_error(request, ValueError())
+    with pytest.raises(TypeError):
+        await service_error(request, ValueError())

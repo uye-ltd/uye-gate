@@ -6,13 +6,7 @@ from typing import Final
 
 import pytest
 
-OPTIONAL_DRIVERS: Final[tuple[str, ...]] = (
-    "sqlalchemy",
-    "psycopg",
-    "redis",
-    "pymongo",
-    "clickhouse_connect",
-)
+OPTIONAL_DRIVERS: Final[tuple[str, ...]] = ("sqlalchemy", "psycopg")
 
 PROBE: Final[str] = """
 import json, logging, sys
@@ -61,7 +55,11 @@ def probe(imports: str, tmp_path: Path) -> dict[str, object]:
     """Run import statements in a fresh interpreter and report global side effects."""
     (tmp_path / ".env").write_text("APP_NAME=From dotenv\nAPP_LOG_LEVEL=DEBUG\n")
     code = PROBE.format(imports=imports, drivers=OPTIONAL_DRIVERS)
-    env = {"PATH": "", "APP_NAME": "From environment", "APP_REDIS__DSN": "redis://localhost"}
+    env = {
+        "PATH": "",
+        "APP_NAME": "From environment",
+        "APP_POSTGRES_ORM__DSN": "postgresql+psycopg://localhost",
+    }
 
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-I", "-c", code],

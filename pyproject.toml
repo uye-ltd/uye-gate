@@ -1,15 +1,15 @@
 # PROJECT ----------------------------------------------------------------------
 [project]
-name = "fastapi-app"
+name = "uye-gate"
 version = "0.1.0"
-description = "Production-ready FastAPI application template"
+description = "Login gateway that keeps Keycloak tokens on the server and proxies site APIs"
 authors = [{ name = "Igor Lashkov", email = "rwrotson@yandex.ru" }]
 maintainers = []
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.14"
-keywords = ["fastapi", "template", "api", "uv", "docker"]
+keywords = ["fastapi", "gateway", "oidc"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: FastAPI",
@@ -29,36 +29,25 @@ dependencies = [
     "opentelemetry-sdk>=1.45.1",
     "opentelemetry-exporter-otlp-proto-http>=1.45.1",
     "opentelemetry-instrumentation-fastapi>=0.66b2",
+    "cryptography>=46.0.0",
+    "httpx2>=2.13.1",
+    "pyjwt>=2.10.1",
 ]
 
 [project.urls]
-Repository = "https://github.com/rwrotson/fastapi-template"
-Documentation = "https://rwrotson.github.io/fastapi-template"
-Changelog = "https://github.com/rwrotson/fastapi-template/blob/main/CHANGELOG.md"
+Repository = "https://github.com/uye-ltd/uye-gate"
+Changelog = "https://github.com/uye-ltd/uye-gate/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-postgres-raw = [
-    "psycopg[binary,pool]>=3.3.6",
-]
 postgres-orm = [
     "sqlalchemy[asyncio]>=2.1.4",
     "psycopg[binary]>=3.3.6",
     "alembic>=1.20.0",
 ]
-clickhouse = [
-    "clickhouse-connect[async]>=1.10.0",
-]
-mongodb = [
-    "pymongo>=4.18.3",
-]
-redis = [
-    "redis>=8.1.0",
-]
 
 [dependency-groups]
 dev = [
     "commitizen>=4.19.2",
-    "httpx2>=2.13.1",
     "import-linter>=2.15",
     "mypy>=2.4.0",
     "poethepoet>=0.48.0",
@@ -91,7 +80,6 @@ build-backend = "uv_build"
 # Security floors for transitive dependencies.
 constraint-dependencies = [
     "certifi>=2026.10.18",
-    "dnspython>=2.9.2",
     "filelock>=4.2.1",
     "urllib3>=2.8.0",
     "virtualenv>=21.14.10",
@@ -276,10 +264,9 @@ forbidden_modules = [
     "pydantic_settings",
     "sqlalchemy",
     "psycopg",
-    "psycopg_pool",
-    "redis",
-    "pymongo",
-    "clickhouse_connect",
+    "cryptography",
+    "httpx2",
+    "jwt",
     "app.api",
     "app.infra",
     "app.core",
@@ -308,35 +295,28 @@ forbidden_modules = ["app.api", "app.services", "app.infra"]
 name = "Application layers"
 type = "layers"
 containers = ["app"]
-layers = ["main", "api", "container", "infra", "services | core | config"]
+layers = ["main", "api | bootstrap | worker", "container", "infra", "services | core | config"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
 name = "Service modules layers"
 type = "layers"
 containers = ["app.services"]
-layers = ["notes | greeting", "errors"]
+layers = ["sessions", "login", "browser | sites", "errors"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
 name = "API modules layers"
 type = "layers"
 containers = ["app.api"]
-layers = ["v1 | health", "dependencies | errors"]
+layers = ["auth | backchannel | health | proxy", "cookies | dependencies | errors"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
 name = "API dependency providers layers"
 type = "layers"
 containers = ["app.api.dependencies"]
-layers = ["config | notes", "storage", "container"]
-exhaustive = true
-
-[[tool.importlinter.contracts]]
-name = "API v1 routers are independent"
-type = "layers"
-containers = ["app.api.v1"]
-layers = ["auth | examples | notes"]
+layers = ["site | storage", "container"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
@@ -347,10 +327,17 @@ layers = ["middleware", "logging | metrics | problems | telemetry"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
+name = "Infrastructure modules layers"
+type = "layers"
+containers = ["app.infra"]
+layers = ["keycloak | storage | upstream", "crypto"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
 name = "Storage modules layers"
 type = "layers"
 containers = ["app.infra.storage"]
-layers = ["clickhouse | mongodb | notes | postgres_orm | postgres_raw | redis", "base | models"]
+layers = ["postgres_orm | sessions", "base | models"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
@@ -358,20 +345,16 @@ name = "Transitive dependencies are not imported directly"
 type = "forbidden"
 source_modules = ["app"]
 forbidden_modules = [
-    "aiohappyeyeballs",
-    "aiohttp",
-    "aiosignal",
     "annotated_doc",
     "annotated_types",
     "anyio",
     "argcomplete",
     "asgiref",
     "ast_serialize",
-    "attr",
-    "attrs",
     "babel",
     "backrefs",
     "certifi",
+    "cffi",
     "cfgv",
     "charset_normalizer",
     "click",
@@ -382,11 +365,9 @@ forbidden_modules = [
     "decli",
     "deprecated",
     "distlib",
-    "dns",
     "dotenv",
     "execnet",
     "filelock",
-    "frozenlist",
     "ghp_import",
     "google",
     "greenlet",
@@ -398,10 +379,8 @@ forbidden_modules = [
     "identify",
     "idna",
     "iniconfig",
-    "jinja2",
     "jsmin",
     "librt",
-    "lz4",
     "mako",
     "markdown",
     "markdown_it",
@@ -412,7 +391,6 @@ forbidden_modules = [
     "mkdocs_autorefs",
     "mkdocs_get_deps",
     "mkdocstrings_handlers",
-    "multidict",
     "mypy_extensions",
     "nodeenv",
     "packaging",
@@ -422,7 +400,7 @@ forbidden_modules = [
     "platformdirs",
     "pluggy",
     "prompt_toolkit",
-    "propcache",
+    "pycparser",
     "pydantic_core",
     "pygments",
     "pymdownx",
@@ -443,7 +421,6 @@ forbidden_modules = [
     "wrapt",
     "yaml",
     "yaml_env_tag",
-    "yarl",
 ]
 # Direct dependencies import them internally.
 allow_indirect_imports = true

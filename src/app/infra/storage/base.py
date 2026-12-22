@@ -14,10 +14,6 @@ from app.core.metrics import STORAGE_AVAILABLE
 logger = structlog.get_logger()
 
 if TYPE_CHECKING:
-    from clickhouse_connect.driver import AsyncClient
-    from psycopg_pool import AsyncConnectionPool
-    from pymongo import AsyncMongoClient
-    from redis.asyncio import Redis
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
@@ -74,44 +70,14 @@ class BackendSpec[T]:
     optional_imports: frozenset[str]
 
 
-POSTGRES_RAW: Final[BackendSpec[AsyncConnectionPool]] = BackendSpec(
-    "postgres_raw",
-    "postgres-raw",
-    "app.infra.storage.postgres_raw",
-    frozenset({"psycopg", "psycopg_pool"}),
-)
 POSTGRES_ORM: Final[BackendSpec[async_sessionmaker[AsyncSession]]] = BackendSpec(
     "postgres_orm",
     "postgres-orm",
     "app.infra.storage.postgres_orm",
     frozenset({"sqlalchemy", "psycopg"}),
 )
-CLICKHOUSE: Final[BackendSpec[AsyncClient]] = BackendSpec(
-    "clickhouse",
-    "clickhouse",
-    "app.infra.storage.clickhouse",
-    frozenset({"clickhouse_connect"}),
-)
-MONGODB: Final[BackendSpec[AsyncMongoClient[dict[str, object]]]] = BackendSpec(
-    "mongodb",
-    "mongodb",
-    "app.infra.storage.mongodb",
-    frozenset({"pymongo"}),
-)
-REDIS: Final[BackendSpec[Redis]] = BackendSpec(
-    "redis",
-    "redis",
-    "app.infra.storage.redis",
-    frozenset({"redis"}),
-)
 
-BACKENDS: Final[tuple[BackendSpec[object], ...]] = (
-    POSTGRES_RAW,
-    POSTGRES_ORM,
-    CLICKHOUSE,
-    MONGODB,
-    REDIS,
-)
+BACKENDS: Final[tuple[BackendSpec[object], ...]] = (POSTGRES_ORM,)
 
 
 @final

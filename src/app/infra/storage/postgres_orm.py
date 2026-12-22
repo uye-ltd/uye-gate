@@ -10,6 +10,7 @@ async def create_handle(settings: PostgresOrmSettings) -> StorageHandle:
     engine = create_async_engine(
         settings.dsn.get_secret_value(),
         pool_pre_ping=True,
+        hide_parameters=True,
         pool_size=settings.pool_size,
         max_overflow=settings.max_overflow,
         pool_timeout=settings.pool_timeout,
