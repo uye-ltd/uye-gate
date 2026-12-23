@@ -135,6 +135,11 @@ def login() -> None:
         answer["headers"]["host"] == HOST and "cookie" not in answer["headers"],
         "public host, no gate cookie at the backend",
     )
+    headers = client.request("GET", "/api/whoami")[1]
+    expect(
+        all(len(headers.get_all(name) or []) == 1 for name in ("Date", "Server")),
+        "the gate adds no second Date or Server header",
+    )
 
     assign_client_role("uye", READER, "lexikon", "access")
     expect(client.login()[0] == 303, "a second login needs no password")
