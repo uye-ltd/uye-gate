@@ -72,7 +72,8 @@ class SiteSettings(BaseModel):
     client_secret: SecretStr = Field(min_length=1, description="Secret of the Keycloak client")
     acr_values: str | None = Field(
         default=None,
-        description="Authentication levels to request at login; the backend checks `acr`",
+        pattern=r"^\S+( \S+)*$",
+        description="Authentication levels, separated by spaces; a login must reach one of them",
     )
     max_body_bytes: int = Field(
         default=1024 * 1024,

@@ -17,7 +17,7 @@ The login gateway of the UYE sites. It signs users in with Keycloak, keeps their
 | `POST /internal/backchannel-logout` | For Keycloak only, on the container network |
 | `GET /live`, `/ready`, `/metrics` | Probes and Prometheus metrics, on any host name |
 
-`login_error` is `denied` (the user cancelled), `expired` (stale or foreign callback), `failed` (refused by Keycloak or invalid) or `unavailable` (Keycloak or the database is down). A page must show it and wait for the user: starting a new login by itself would loop.
+`login_error` is `denied` (the user cancelled), `expired` (stale or foreign callback), `failed` (refused by Keycloak, invalid, or below the level that the site asks for) or `unavailable` (Keycloak or the database is down). A page must show it and wait for the user: starting a new login by itself would loop.
 
 A login is an ordinary navigation to `/auth/login`, not a `fetch`. Logout is `fetch("/auth/logout", {method: "POST"})` followed by a reload.
 
@@ -52,6 +52,7 @@ A `503` carries `Retry-After: 5`. It does not mean that the user is signed out.
 ## Sessions and security
 
 - Authorization code flow with PKCE S256, `state` and `nonce`. The gate checks signature (RS256 only), issuer, audience, authorized party, lifetimes, nonce and `iss` of the callback.
+- A site can ask for an authentication level (`__ACR_VALUES`). The gate requests it and opens a session only when the claim `acr` of the ID token is one of the values. Renewed tokens keep the level.
 - Cookies `__Host-uye-session` and, during a login, `__Host-uye-login`: `Secure`, `HttpOnly`, `SameSite=Lax`, no `Domain`. The login cookie is encrypted and lives for 30 minutes.
 - The database holds a SHA-256 hash of the session ID and the encrypted tokens. A copy of it lets nobody in.
 - A session ends after 30 days, or earlier when the Keycloak session does. Expired rows are deleted every hour.
@@ -90,10 +91,16 @@ A `503` carries `Retry-After: 5`. It does not mean that the user is signed out.
 | `APP_SITES__LEXIKON__UPSTREAM` | `http://lexikon-api:8000` |
 | `APP_SITES__LEXIKON__CLIENT_ID` | `lexikon` |
 | `APP_SITES__LEXIKON__CLIENT_SECRET` | Secret. Equals `LEXIKON_CLIENT_SECRET` of `infra-keycloak` |
+| `APP_SITES__UYEPRESS__HOST` | `press.uye.rocks` |
+| `APP_SITES__UYEPRESS__UPSTREAM` | `http://uyepress-server:8010` |
+| `APP_SITES__UYEPRESS__CLIENT_ID` | `uyepress` |
+| `APP_SITES__UYEPRESS__CLIENT_SECRET` | Secret. Equals `UYEPRESS_CLIENT_SECRET` of `infra-keycloak` |
+| `APP_SITES__UYEPRESS__ACR_VALUES` | `2` |
+| `APP_SITES__UYEPRESS__MAX_BODY_BYTES` | `31457280` |
 | `FORWARDED_ALLOW_IPS` | `*`, because only the edge reaches the loopback port |
 | `APP_OTLP_ENDPOINT` | Optional trace endpoint |
 
-[.env.example](.env.example) lists every setting with its default. The gate refuses to start with an incomplete site.
+[.env.example](.env.example) lists every setting with its default. A site without variables does not exist, and the gate starts without it. **An incomplete site stops the start, and with it all sites**, so set the variables of a site together. Adding a site ends no session.
 
 ### Edge
 
@@ -105,17 +112,30 @@ A `503` carries `Retry-After: 5`. It does not mean that the user is signed out.
 
 ### Backend
 
-- Verify the access token on every request: RS256, keys from `http://keycloak:8080/realms/uye/protocol/openid-connect/certs`, `iss` equal to the issuer, `aud` containing the audience of the site (`lexikon-api`), and `exp`.
+- Verify the access token on every request: RS256, keys from `http://keycloak:8080/realms/uye/protocol/openid-connect/certs`, `iss` equal to the issuer, `aud` containing the audience of the site (`lexikon-api`, `uyepress-api`), and `exp`.
 - Identify users by `sub`. Never use `email` as a key; trust it only when `email_verified` is `true`.
 - Read access from the claim `roles`. It is absent when the user has none. Answer `401` without a token and `403` without the role.
+- If the site asks for a level, compare the claim `acr` as well, as a string, and answer `403` with a `type` of its own below it. The gate checks the login, the backend every token.
 - Refuse a token with a wrong audience, also from the container network. Ignore identity headers.
 - Be reachable only through the gate and, if the site has API tokens, the edge.
+
+### uyepress
+
+The realm side is in the README of `infra-keycloak`, "uyepress" and "Levels".
+
+| Item | Value |
+| --- | --- |
+| Backend | `uyepress-server`, port 8010, on the network shared with the gate and on Keycloak's network for the keys. Audience `uyepress-api`, role `admin`, `acr` equal to `"2"` |
+| Edge | `/auth/` and `/api/` to `127.0.0.1:8017` with `client_max_body_size 30m`. `/api/v1/public/` and everything else stay where they are: the gate never sees public requests |
+| Body limit | 30 MiB, as at the edge. A cover may have 25 MiB, so one that is slightly too large gets the message of the backend |
+| Long requests | None; lookups run in the background. The default of 60 seconds of silence is enough |
+| WebSocket, server-sent events, API tokens | None. The edge needs no exception for `Authorization` |
 
 ### Add a site
 
 1. Add a client with its audience and roles to `infra-keycloak`. The redirect URI is `https://<host>/auth/callback`, the back-channel logout URL `http://uye-gate:8000/internal/backchannel-logout`.
 2. Add `APP_SITES__<NAME>__HOST`, `__UPSTREAM`, `__CLIENT_ID` and `__CLIENT_SECRET`, and connect the gate to the network of the backend.
-3. If needed, set `__MAX_BODY_BYTES` (a 25 MiB upload needs about `27262976` because of the multipart envelope), `__RESPONSE_TIMEOUT` and `__ACR_VALUES`.
+3. If needed, set `__MAX_BODY_BYTES` (a 25 MiB upload needs about `27262976` because of the multipart envelope), `__RESPONSE_TIMEOUT` and `__ACR_VALUES`. For the latter Keycloak needs a login flow with levels, and the client a `minimum.acr.value`.
 4. Route `/auth/` and `/api/` of the host at the edge.
 
 ## Credentials

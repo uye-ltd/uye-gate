@@ -26,7 +26,7 @@ LEXIKON = "lexikon.example.test"
 PRESS = "press.example.test"
 
 
-def make_site(name: str = "lexikon") -> Site:
+def make_site(name: str = "lexikon", acr_values: str | None = None) -> Site:
     """Build a site of the test realm."""
     return Site(
         name=name,
@@ -34,7 +34,7 @@ def make_site(name: str = "lexikon") -> Site:
         upstream=f"http://{name}-api:8000",
         client_id=name,
         client_secret=f"{name}-secret",
-        acr_values=None,
+        acr_values=acr_values,
         max_body_bytes=1000,
         response_timeout=5.0,
     )

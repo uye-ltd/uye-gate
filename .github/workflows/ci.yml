@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: uye-ltd/infra-keycloak
-          ref: 4cd53efb218602f31fba1e879cbe7ca09bd496a4 # feat: Turnstile, registration, consent and Google
+          ref: aa205382bbb1c28deb26915882aacbcb884f3b81 # feat: levels of the login and the client uyepress
           path: .infra-keycloak
           persist-credentials: false
       - run: tests/e2e/run.sh .infra-keycloak

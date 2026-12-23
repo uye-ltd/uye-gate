@@ -1,10 +1,17 @@
 import hashlib
 import json
+import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final, override
 
 import jwt
+
+# The site: its audience, the role that opens it and, if it wants one, the level of the login.
+AUDIENCE: Final[str] = os.environ["AUDIENCE"]
+ROLE: Final[str] = os.environ["ROLE"]
+LEVEL: Final[str | None] = os.environ.get("LEVEL")
+PORT: Final[int] = int(os.environ.get("PORT", "8000"))
 
 ISSUER: Final[str] = "https://auth.uye.rocks/realms/uye"
 KEYS: Final[jwt.PyJWKClient] = jwt.PyJWKClient(
@@ -18,7 +25,7 @@ class Backend(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def user(self) -> tuple[int, dict[str, Any]]:
-        """Return 401 without a token, 403 without the role, and otherwise the claims."""
+        """Return 401 without a token, 403 without the level or the role, otherwise the claims."""
         header = self.headers.get("Authorization")
         if header is None:
             return 401, {"detail": "anonymous"}
@@ -27,11 +34,12 @@ class Backend(BaseHTTPRequestHandler):
             token,
             KEYS.get_signing_key_from_jwt(token),
             algorithms=["RS256"],
-            audience="lexikon-api",
+            audience=AUDIENCE,
             issuer=ISSUER,
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
-        return (200 if "access" in claims.get("roles", []) else 403), claims
+        allowed = ROLE in claims.get("roles", []) and LEVEL in (None, claims.get("acr"))
+        return (200 if allowed else 403), claims
 
     def body(self) -> bytes:
         """Read a request body of known or unknown length."""
@@ -80,4 +88,4 @@ class Backend(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8000), Backend).serve_forever()  # noqa: S104
+    ThreadingHTTPServer(("0.0.0.0", PORT), Backend).serve_forever()  # noqa: S104

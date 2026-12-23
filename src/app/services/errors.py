@@ -85,3 +85,10 @@ class InvalidTokenError(ServiceError):
 
     kind = "invalid-token"
     message = "The token is not valid"
+
+
+class InsufficientLevelError(InvalidTokenError):
+    """A login did not reach the authentication level that the site asked for."""
+
+    kind = "insufficient-level"
+    message = "The login needs a second factor"

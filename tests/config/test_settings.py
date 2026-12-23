@@ -44,6 +44,7 @@ def test_sites_need_only_environment_variables(monkeypatch: pytest.MonkeyPatch) 
         "APP_SITES__PRESS__CLIENT_ID": "press",
         "APP_SITES__PRESS__CLIENT_SECRET": "hunter2",
         "APP_SITES__PRESS__MAX_BODY_BYTES": "31457280",
+        "APP_SITES__PRESS__ACR_VALUES": "2",
     }
     for name, value in {**SITE, **second}.items():
         monkeypatch.setenv(name, value)
@@ -53,6 +54,7 @@ def test_sites_need_only_environment_variables(monkeypatch: pytest.MonkeyPatch) 
     assert set(settings.sites) == {"lexikon", "press"}
     assert settings.sites["lexikon"].max_body_bytes == 1024 * 1024
     assert settings.sites["press"].max_body_bytes == 30 * 1024 * 1024
+    assert [site.acr_values for site in settings.sites.values()] == [None, "2"]
     assert "hunter2" not in repr(settings)
     assert KEY not in repr(settings)
 
@@ -70,6 +72,7 @@ def test_sites_need_only_environment_variables(monkeypatch: pytest.MonkeyPatch) 
         ({"APP_SITES__LEXIKON__UPSTREAM": "http://lexikon-api:8000/api"}, "upstream"),
         ({"APP_SITES__LEXIKON__CLIENT_SECRET": ""}, "client_secret"),
         ({"APP_SITES__LEXIKON__CLIENT_SECRET": None}, "client_secret"),
+        ({"APP_SITES__LEXIKON__ACR_VALUES": ""}, "acr_values"),
     ],
 )
 def test_incomplete_sites_stop_the_start_without_showing_secrets(

@@ -1,6 +1,7 @@
 import re
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -46,6 +47,38 @@ def test_every_site_uses_its_own_client(gate: TestClient) -> None:
     assert parameters["client_id"] == ["press"]
     assert parameters["redirect_uri"] == ["https://press.example.test/auth/callback"]
     assert parameters["acr_values"] == ["2"]
+
+
+@pytest.mark.parametrize("acr", [None, "1"])
+def test_a_login_below_the_level_of_the_site_opens_no_session(
+    gate: TestClient, realm: FakeRealm, store: FakeStore, acr: str | None
+) -> None:
+    realm.id_claims = {"acr": acr}
+    gate.base_url = httpx2.URL(f"https://{PRESS}")
+
+    response = log_in(gate, realm)
+
+    assert response.headers["Location"] == "/?login_error=failed"
+    assert SESSION not in gate.cookies
+    assert store.rows == {}
+
+
+def test_two_sites_have_separate_sessions(
+    signed_in: TestClient, realm: FakeRealm, store: FakeStore, backend: FakeBackend
+) -> None:
+    lexikon = signed_in.cookies[SESSION]
+    signed_in.cookies.clear()
+    realm.id_claims = {"acr": "2"}
+    signed_in.base_url = httpx2.URL(f"https://{PRESS}")
+
+    log_in(signed_in, realm)
+
+    assert [row.site for row in store.rows.values()] == ["lexikon", "press"]
+    assert token_of(signed_in, backend) == "Bearer access-2"
+    headers = {"Host": PRESS, "Cookie": f"{SESSION}={lexikon}"}
+    signed_in.cookies.clear()
+    assert signed_in.get("/api/x", headers=headers).is_success
+    assert "Authorization" not in backend.headers
 
 
 def test_login_sets_a_strict_cookie_and_opens_next(
