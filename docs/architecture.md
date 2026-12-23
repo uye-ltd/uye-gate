@@ -35,7 +35,7 @@ Import-linter checks these boundaries with `uv run poe lint-imports`; contracts 
 ## Login
 
 1. `/auth/login` creates `state`, `nonce` and a PKCE verifier and puts them with `next` into an encrypted cookie. Nothing is stored on the server before a login succeeds.
-2. `/auth/callback` opens the cookie, compares site, `state` and `iss`, redeems the code and validates the ID token. It replaces an older session of the browser.
+2. `/auth/callback` opens the cookie, compares site, `state` and `iss`, redeems the code and validates the ID token, including the level when the site asks for one. It replaces an older session of the browser.
 3. The session ID is random; only its hash is stored. The session ends after `APP_SESSION__LIFETIME` or with the refresh token, whichever is earlier.
 
 The gate derives Keycloak's endpoints from the realm URL instead of reading the discovery document. It therefore starts without Keycloak.

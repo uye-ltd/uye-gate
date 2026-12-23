@@ -34,14 +34,19 @@ services:
     ports: ["127.0.0.1:${GATE_SECOND_PORT}:8000"]
 
   # Checks tokens the way the real backend must. The gate's image has Python and PyJWT.
-  lexikon-api:
+  lexikon-api: &backend
     image: uye-gate:e2e
     init: true
     read_only: true
     command: [python, /backend.py]
+    environment: {AUDIENCE: lexikon-api, ROLE: access}
     volumes: ["${GATE_ROOT}/tests/e2e/backend.py:/backend.py:ro"]
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/live')"]
+      test: [CMD, python, -c, "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", 8000)}/live')"]
       interval: 2s
       timeout: 3s
       retries: 15
+
+  uyepress-server:
+    <<: *backend
+    environment: {AUDIENCE: uyepress-api, ROLE: admin, LEVEL: "2", PORT: "8010"}

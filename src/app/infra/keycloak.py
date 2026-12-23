@@ -15,7 +15,12 @@ import structlog
 
 from app.config import KeycloakSettings
 from app.core.metrics import KEYCLOAK_REQUESTS
-from app.services.errors import GrantRefusedError, IdentityUnavailableError, InvalidTokenError
+from app.services.errors import (
+    GrantRefusedError,
+    IdentityUnavailableError,
+    InsufficientLevelError,
+    InvalidTokenError,
+)
 from app.services.login import Identity, LoginAttempt, LogoutNotice, TokenSet
 from app.services.sites import Site
 
@@ -250,6 +255,9 @@ class Keycloak:
             or not self._hash_matches(claims.get("at_hash"), str(answer.get("access_token")))
         ):
             raise InvalidTokenError
+        # The browser can change `acr_values` on its way to Keycloak, and a registration ignores it.
+        if site.acr_values is not None and claims.get("acr") not in site.acr_values.split():
+            raise InsufficientLevelError
         return Identity(subject=str(claims["sub"]), session_id=str(claims["sid"]))
 
     @staticmethod

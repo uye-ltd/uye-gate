@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One login, renewal, outage and logout against a real Keycloak with the realm files of
+# Logins, renewal, outage and logout for two sites against a real Keycloak with the realm files of
 # infra-keycloak. Usage: run.sh <checkout of infra-keycloak>
 # Own Compose project, ports, random secrets and a throwaway volume.
 set -euo pipefail
@@ -14,10 +14,8 @@ export GATE_PORT="${TEST_GATE_PORT:-18117}" GATE_SECOND_PORT="${TEST_GATE_SECOND
 # shellcheck source=/dev/null
 . "$keycloak_root/tests/lib.sh"
 project="uye-gate-e2e-$$"
-compose() {
-  docker compose --env-file /dev/null -p "$project" -f "$keycloak_root/docker/docker-compose.yml" \
-    -f "$GATE_ROOT/tests/e2e/compose.yml" "$@"
-}
+files=(-f "$keycloak_root/docker/docker-compose.yml" -f "$GATE_ROOT/tests/e2e/compose.yml")
+compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
 check() { PYTHONPATH="$keycloak_root/tests" python3 "$GATE_ROOT/tests/e2e/check.py" "$@"; }
 sql() { compose exec -T postgres psql -qAt -v ON_ERROR_STOP=1 -U keycloak_owner "$@"; }
 
@@ -48,7 +46,7 @@ SQL
 compose up -d --wait uye-gate lexikon-api >/dev/null 2>&1
 compose up -d --wait uye-gate-second >/dev/null 2>&1
 
-step 'login'
+step 'login, while Lexikon is the only site'
 check login
 step 'uploads and streaming'
 check streaming
@@ -64,6 +62,16 @@ code="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: lexikon.u
 echo '  ok: an expired session is anonymous'
 check refresh
 
+step 'a second site'
+# New containers follow, so keep the logs of these.
+compose logs --no-color uye-gate uye-gate-second > "$tmp/gate.log"
+files+=(-f "$GATE_ROOT/tests/e2e/uyepress.yml")
+compose up -d --wait uye-gate uyepress-server >/dev/null 2>&1
+compose up -d --wait uye-gate-second >/dev/null 2>&1
+check second-site
+step 'a login below the level of the site'
+check level
+
 step 'Keycloak down'
 compose stop keycloak >/dev/null 2>&1
 check outage-begins
@@ -74,13 +82,13 @@ step 'logouts'
 check logouts
 
 step 'secrets'
-compose logs --no-color uye-gate uye-gate-second > "$tmp/gate.log"
+compose logs --no-color uye-gate uye-gate-second >> "$tmp/gate.log"
 sql -d uye_gate -c 'SELECT * FROM sessions' > "$tmp/sessions.txt"
 [ "$(grep -c '"event": "http_request"' "$tmp/gate.log")" -gt 500 ] || fail 'the gate log is incomplete'
 [ -s "$tmp/sessions.txt" ] || fail 'no session is stored'
 [ "$(cut -d' ' -f1 "$tmp/secrets" | sort -u | wc -l)" -eq 3 ] || fail 'the list of secrets is incomplete'
 cut -d' ' -f2 "$tmp/secrets" | sort -u > "$tmp/values"
-printf '%s\n' "$LEXIKON_CLIENT_SECRET" "$GATE_ENCRYPTION_KEY" "$GATE_APP_PASSWORD" "$GATE_OWNER_PASSWORD" >> "$tmp/values"
+printf '%s\n' "$LEXIKON_CLIENT_SECRET" "$UYEPRESS_CLIENT_SECRET" "$GATE_ENCRYPTION_KEY" "$GATE_APP_PASSWORD" "$GATE_OWNER_PASSWORD" >> "$tmp/values"
 if grep -qFf "$tmp/values" "$tmp/gate.log"; then fail 'a secret is in the gate log'; fi
 if grep -qFf "$tmp/values" "$tmp/sessions.txt"; then fail 'a secret is in the database'; fi
 if grep -qE 'code=|state=|unhandled_error|Traceback' "$tmp/gate.log"; then fail 'a query string or an error is in the gate log'; fi

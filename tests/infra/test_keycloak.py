@@ -13,9 +13,11 @@ from app.infra.keycloak import Keycloak, create_client
 from app.services.errors import (
     GrantRefusedError,
     IdentityUnavailableError,
+    InsufficientLevelError,
     InvalidTokenError,
 )
 from app.services.login import Identity, LoginAttempt, TokenSet
+from app.services.sites import Site
 from tests.conftest import make_site
 from tests.realm import INTERNAL, ISSUER, FakeRealm
 
@@ -29,10 +31,12 @@ async def provider(realm: FakeRealm) -> AsyncIterator[Keycloak]:
         yield Keycloak(settings, client, ["lexikon", "press"])
 
 
-async def exchange(provider: Keycloak, realm: FakeRealm) -> tuple[Identity, TokenSet]:
-    attempt = LoginAttempt.start(SITE, "/")
-    code = realm.authorize(provider.authorization_url(SITE, attempt))["code"]
-    return await provider.exchange(SITE, code, attempt)
+async def exchange(
+    provider: Keycloak, realm: FakeRealm, site: Site = SITE
+) -> tuple[Identity, TokenSet]:
+    attempt = LoginAttempt.start(site, "/")
+    code = realm.authorize(provider.authorization_url(site, attempt))["code"]
+    return await provider.exchange(site, code, attempt)
 
 
 async def test_exchange_returns_the_identity_and_tokens(
@@ -71,6 +75,27 @@ async def test_wrong_id_tokens_are_refused(
 
     with pytest.raises(InvalidTokenError):
         await exchange(provider, realm)
+
+
+@pytest.mark.parametrize("acr", [None, "", "0", "1", "22", "2 3", 2, ["2"]])
+async def test_a_login_below_the_level_of_the_site_is_refused(
+    provider: Keycloak, realm: FakeRealm, acr: object
+) -> None:
+    realm.id_claims = {"acr": acr}
+
+    with pytest.raises(InsufficientLevelError):
+        await exchange(provider, realm, make_site("press", acr_values="2 3"))
+    assert (await exchange(provider, realm))[0].subject == "user-1"
+
+
+async def test_a_login_at_one_of_the_levels_is_accepted(
+    provider: Keycloak, realm: FakeRealm
+) -> None:
+    realm.id_claims = {"acr": "3"}
+
+    identity, _ = await exchange(provider, realm, make_site("press", acr_values="2 3"))
+
+    assert identity == Identity("user-1", "session-1")
 
 
 async def test_the_id_token_is_linked_to_the_access_token(

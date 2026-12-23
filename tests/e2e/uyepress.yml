@@ -1,0 +1,13 @@
+# The second site, which run.sh adds to the running gates; see README, "uyepress".
+x-uyepress: &uyepress
+  environment:
+    APP_SITES__UYEPRESS__HOST: press.uye.rocks
+    APP_SITES__UYEPRESS__UPSTREAM: http://uyepress-server:8010
+    APP_SITES__UYEPRESS__CLIENT_ID: uyepress
+    APP_SITES__UYEPRESS__CLIENT_SECRET: ${UYEPRESS_CLIENT_SECRET}
+    APP_SITES__UYEPRESS__ACR_VALUES: "2"
+    APP_SITES__UYEPRESS__MAX_BODY_BYTES: "31457280"
+
+services:
+  uye-gate: *uyepress
+  uye-gate-second: *uyepress

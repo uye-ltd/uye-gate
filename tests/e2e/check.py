@@ -4,15 +4,18 @@
 Keycloak's own pages and as its administrator.
 """
 
+import hashlib
 import http.client
 import json
 import os
 import secrets
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Self
+from urllib.parse import parse_qs, urlsplit
 
 from checks import (  # type: ignore[import-not-found]
     PASSWORD,
@@ -20,11 +23,13 @@ from checks import (  # type: ignore[import-not-found]
     config,
     create_user,
     expect,
+    user_with,
 )
 from keycloak_client import PUBLIC, Browser  # type: ignore[import-not-found]
 
 HOST: Final[str] = "lexikon.uye.rocks"
 ORIGIN: Final[str] = f"https://{HOST}"
+PRESS: Final[str] = "press.uye.rocks"
 SESSION: Final[str] = "__Host-uye-session"
 PORTS: Final[tuple[int, int]] = (int(os.environ["GATE_PORT"]), int(os.environ["GATE_SECOND_PORT"]))
 STATE: Final[Path] = Path(os.environ["E2E_STATE"])
@@ -34,11 +39,18 @@ type Answer = tuple[int, http.client.HTTPMessage, bytes]
 
 
 class Client:
-    """A browser on the Lexikon site, behind the edge."""
+    """A browser on one site, behind the edge; `beside` is another site in the same browser."""
 
-    def __init__(self, cookies: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        cookies: dict[str, str] | None = None,
+        host: str = HOST,
+        beside: Self | None = None,
+    ) -> None:
         self.cookies = dict(cookies or {})
-        self.browser = Browser()
+        self.host = host
+        self.origin = f"https://{host}"
+        self.browser: Any = beside.browser if beside else Browser()
 
     def request(
         self,
@@ -51,10 +63,10 @@ class Client:
         """Send a request as infra-edge would, and keep the cookies of the answer."""
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         sent = {
-            "Host": HOST,
+            "Host": self.host,
             "X-Forwarded-For": "192.0.2.10",
             "X-Forwarded-Proto": "https",
-            "X-Forwarded-Host": HOST,
+            "X-Forwarded-Host": self.host,
             **{name.replace("_", "-"): value for name, value in headers.items()},
         }
         if self.cookies:
@@ -71,20 +83,38 @@ class Client:
                 self.cookies[name] = rest.split(";")[0]
         return answer
 
-    def login(self, next_path: str = "/") -> Answer:
-        """Walk through the login and return the answer of the callback."""
+    def start(self, next_path: str = "/") -> str:
+        """Begin a login and return the address of Keycloak's page."""
         location = self.request("GET", f"/auth/login?next={next_path}")[1]["Location"]
         assert location.startswith(f"{PUBLIC}/realms/uye/protocol/openid-connect/auth?")
-        self.browser.redirect_uri = f"{ORIGIN}/auth/callback"
+        return location
+
+    def open(self, location: str, user: str, code: Callable[[], str] | None = None) -> list[str]:
+        """Log in at Keycloak and return the forms that it showed."""
+        self.browser.redirect_uri = f"{self.origin}/auth/callback"
         self.browser.code = None
+        shown = []
         self.browser.open(location)
-        if self.browser.code is None:
-            self.browser.password(READER, PASSWORD)
-        assert self.browser.url.startswith(f"{ORIGIN}/auth/callback?"), self.browser.shown()
+        if "kc-form-login" in self.browser.forms:
+            shown.append("password")
+            self.browser.password(user, PASSWORD)
+        if code is not None and "kc-otp-login-form" in self.browser.forms:
+            shown.append("code")
+            self.browser.submit("kc-otp-login-form", otp=code())
+        return shown
+
+    def finish(self) -> Answer:
+        """Return to the gate with the code and give its answer."""
+        assert self.browser.url.startswith(f"{self.origin}/auth/callback?"), self.browser.shown()
         remember("code", self.browser.code)
-        answer = self.request("GET", self.browser.url.removeprefix(ORIGIN))
+        answer = self.request("GET", self.browser.url.removeprefix(self.origin))
         remember("session", self.cookies.get(SESSION, ""))
         return answer
+
+    def login(self, next_path: str = "/") -> Answer:
+        """Walk through the login and return the answer of the callback."""
+        self.open(self.start(next_path), READER)
+        return self.finish()
 
     def whoami(self, port: int = PORTS[0]) -> tuple[int, dict[str, Any]]:
         """Ask the backend who it sees."""
@@ -211,6 +241,119 @@ def refresh() -> None:
         " with refresh token rotation",
     )
     save(client)
+
+
+def second_site() -> None:
+    """Tokens live for 31 seconds since `refresh`, so the gate renews them all the time."""
+    lexikon = restore()
+    expect(lexikon.whoami()[0] == 200, "a session from before the second site still works")
+    expect(
+        Client(lexikon.cookies, PRESS).whoami()[0] == 401, "its cookie opens nothing on the other"
+    )
+
+    name = "press-admin@example.com"
+    user, factors = user_with(name, "totp")
+    reader = Client()
+    reader.open(reader.start(), name, factors["totp"].code)
+    expect(reader.finish()[0] == 303 and reader.whoami()[0] == 403, "the admin signs in to Lexikon")
+    admin = Client(host=PRESS, beside=reader)
+    location = admin.start("/admin")
+    query = parse_qs(urlsplit(location).query)
+    expect(
+        (query["client_id"], query["acr_values"]) == (["uyepress"], ["2"]),
+        "uyepress has its own client and asks for level 2",
+    )
+    shown = admin.open(location, name, factors["totp"].code)
+    status, headers, _ = admin.finish()
+    expect(
+        shown == ["code"] and status == 303 and headers["Location"] == "/admin",
+        "the session of Lexikon needs only the second factor",
+    )
+    status, answer = admin.whoami()
+    claims, sent = answer["claims"], answer["headers"]
+    expect(
+        status == 403 and (claims["aud"], claims["acr"]) == ("uyepress-api", "2"),
+        "the token names the backend and level 2; without the role it answers 403",
+    )
+    expect(sent["host"] == sent["x-forwarded-host"] == PRESS, "the backend sees its own host name")
+    assign_client_role("uye", name, "uyepress", "admin")
+    time.sleep(1.5)
+    status, answer = admin.whoami()
+    expect(
+        status == 200
+        and answer["headers"]["authorization"] != sent["authorization"]
+        and answer["claims"]["acr"] == "2",
+        "a renewed token brings the new role and keeps the level",
+    )
+    expect(reader.whoami()[1]["claims"]["acr"] == "1", "Lexikon goes on at level 1")
+
+    cover = secrets.token_bytes(25 * 1024 * 1024)
+    status, _, body = admin.request("POST", "/api/covers", cover, Origin=admin.origin)
+    received = json.loads(body)
+    expect(
+        (status, received["size"]) == (200, len(cover))
+        and received["sha256"] == hashlib.sha256(cover).hexdigest(),
+        "a 25 MiB cover arrives unchanged",
+    )
+    status, _, _ = admin.request("POST", "/api/covers", b"{}", Origin=ORIGIN)
+    expect(status == 403, "a page of Lexikon cannot write to uyepress")
+
+    expect(
+        admin.request("POST", "/auth/logout", Origin=admin.origin)[0] == 204
+        and reader.whoami()[0] == 401,
+        "a logout from uyepress ends the session of Lexikon as well",
+    )
+    expect(lexikon.whoami()[0] == 200, "another user stays signed in")
+
+    other = "press-other@example.com"
+    user, factors = user_with(other, "totp")
+    admin = Client(host=PRESS)
+    shown = admin.open(admin.start(), other, factors["totp"].code)
+    expect(
+        shown == ["password", "code"] and admin.finish()[0] == 303 and admin.whoami()[0] == 403,
+        "a new login asks for password and code",
+    )
+    config("POST", f"uye/users/{user}/logout")
+    expect(admin.whoami()[0] == 401, "a logout in Keycloak ends the session of uyepress at once")
+
+
+def level() -> None:
+    """Keycloak lets nobody through below level 2. Take that away: the gate still refuses."""
+    name = "press-password@example.com"
+    user_with(name)
+    client = Client(host=PRESS)
+    shown = client.open(client.start(), name)
+    expect(
+        shown == ["password"] and client.browser.code is None and not client.browser.forms,
+        "Keycloak refuses an account without a second factor",
+    )
+
+    settings = config("GET", "uye/clients?clientId=uyepress")[0]
+    path = f"uye/clients/{settings['id']}"
+    minimum = settings["attributes"]["minimum.acr.value"]
+    settings["attributes"]["minimum.acr.value"] = ""
+    config("PUT", path, settings)
+    scopes = config("GET", f"{path}/default-client-scopes")
+    scope = next(scope["id"] for scope in scopes if scope["name"] == "acr")
+
+    def refused(message: str) -> None:
+        client = Client(host=PRESS)
+        client.open(client.start().replace("acr_values=2", "acr_values=1"), name)
+        status, headers, _ = client.finish()
+        expect(
+            status == 303
+            and headers["Location"] == "/?login_error=failed"
+            and SESSION not in client.cookies
+            and client.whoami()[0] == 401,
+            message,
+        )
+
+    refused("a login with a changed address comes back at level 1 and opens no session")
+    config("DELETE", f"{path}/default-client-scopes/{scope}")
+    refused("nor does a login without the claim acr")
+    config("PUT", f"{path}/default-client-scopes/{scope}")
+    settings["attributes"]["minimum.acr.value"] = minimum
+    config("PUT", path, settings)
 
 
 def outage_begins() -> None:
