@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: uye-ltd/infra-keycloak
-          ref: e33add789606d28f559e0c97bb3be383d2448c00 # feat: levels of the login and the client uyepress
+          ref: aa205382bbb1c28deb26915882aacbcb884f3b81 # feat: levels of the login and the client uyepress
           path: .infra-keycloak
           persist-credentials: false
       - run: tests/e2e/run.sh .infra-keycloak
