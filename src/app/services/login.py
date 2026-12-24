@@ -2,9 +2,11 @@ import json
 import secrets
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Protocol, Self, final
+from typing import Literal, Protocol, Self, final
 
 from app.services.sites import Site
+
+type Prompt = Literal["create"]
 
 
 @final
@@ -78,8 +80,10 @@ class IdentityProvider(Protocol):
         """Return the public realm URL that callbacks and tokens name."""
         ...
 
-    def authorization_url(self, site: Site, attempt: LoginAttempt) -> str:
-        """Return the login page address for an attempt."""
+    def authorization_url(
+        self, site: Site, attempt: LoginAttempt, prompt: Prompt | None = None
+    ) -> str:
+        """Return the login page address for an attempt; `create` leads to the registration page."""
         ...
 
     async def exchange(

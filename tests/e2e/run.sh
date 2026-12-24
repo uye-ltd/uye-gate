@@ -48,6 +48,8 @@ compose up -d --wait uye-gate-second >/dev/null 2>&1
 
 step 'login, while Lexikon is the only site'
 check login
+step 'registration page'
+check register
 step 'uploads and streaming'
 check streaming
 step 'token renewal'

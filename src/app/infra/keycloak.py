@@ -21,7 +21,7 @@ from app.services.errors import (
     InsufficientLevelError,
     InvalidTokenError,
 )
-from app.services.login import Identity, LoginAttempt, LogoutNotice, TokenSet
+from app.services.login import Identity, LoginAttempt, LogoutNotice, Prompt, TokenSet
 from app.services.sites import Site
 
 logger = structlog.get_logger()
@@ -114,8 +114,10 @@ class Keycloak:
         self._client_ids = frozenset(client_ids)
         self._keys = SigningKeys(client, f"{self._endpoint}/certs")
 
-    def authorization_url(self, site: Site, attempt: LoginAttempt) -> str:
-        """Return the login page address for an attempt."""
+    def authorization_url(
+        self, site: Site, attempt: LoginAttempt, prompt: Prompt | None = None
+    ) -> str:
+        """Return the login page address for an attempt; `create` leads to the registration page."""
         query = {
             "response_type": "code",
             "client_id": site.client_id,
@@ -128,6 +130,8 @@ class Keycloak:
         }
         if site.acr_values is not None:
             query["acr_values"] = site.acr_values
+        if prompt is not None:
+            query["prompt"] = prompt
         return f"{self.issuer}/protocol/openid-connect/auth?{urlencode(query)}"
 
     async def exchange(

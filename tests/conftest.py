@@ -185,7 +185,9 @@ def signed_in(gate: TestClient, realm: FakeRealm) -> TestClient:
     return gate
 
 
-def log_in(client: TestClient, realm: FakeRealm, next_path: str = "/") -> httpx2.Response:
+def log_in(
+    client: TestClient, realm: FakeRealm, next_path: str = "/", route: str = "/auth/login"
+) -> httpx2.Response:
     """Complete a login and return the callback's response."""
-    location = client.get("/auth/login", params={"next": next_path}).headers["Location"]
+    location = client.get(route, params={"next": next_path}).headers["Location"]
     return client.get("/auth/callback", params=realm.authorize(location))

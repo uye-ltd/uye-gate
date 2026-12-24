@@ -35,6 +35,7 @@ def test_login_leads_to_the_public_login_page(gate: TestClient) -> None:
     assert parameters["scope"] == "openid"
     assert parameters["code_challenge_method"] == "S256"
     assert "acr_values" not in parameters
+    assert "prompt" not in parameters
     cookie = response.headers["Set-Cookie"]
     assert parameters["state"] not in cookie
     assert parameters["nonce"] not in cookie
@@ -47,6 +48,29 @@ def test_every_site_uses_its_own_client(gate: TestClient) -> None:
     assert parameters["client_id"] == ["press"]
     assert parameters["redirect_uri"] == ["https://press.example.test/auth/callback"]
     assert parameters["acr_values"] == ["2"]
+
+
+def test_registration_is_a_login_that_opens_the_registration_page(
+    gate: TestClient, realm: FakeRealm, store: FakeStore
+) -> None:
+    login, register = (gate.get(f"/auth/{name}") for name in ("login", "register"))
+
+    assert register.status_code == 303
+    assert register.headers["Cache-Control"] == "no-store"
+    fresh = {"state", "nonce", "code_challenge"}
+    before, after = (
+        dict(parse_qsl(urlsplit(response.headers["Location"]).query))
+        for response in (login, register)
+    )
+    assert after.pop("prompt") == "create"
+    assert before.keys() == after.keys()
+    assert all(before[name] != after[name] for name in fresh)
+    assert all(before[name] == after[name] for name in before.keys() - fresh)
+
+    response = log_in(gate, realm, "/words?q=a", route="/auth/register")
+
+    assert response.headers["Location"] == "/words?q=a"
+    assert list(store.rows) == [digest(gate.cookies[SESSION])]
 
 
 @pytest.mark.parametrize("acr", [None, "1"])
@@ -100,9 +124,12 @@ def test_login_sets_a_strict_cookie_and_opens_next(
     assert token_of(gate, backend) == "Bearer access-1"
 
 
+@pytest.mark.parametrize("route", ["/auth/login", "/auth/register"])
 @pytest.mark.parametrize("target", ["//evil.example", "/%5Cevil.example", "https://evil.example"])
-def test_open_redirects_are_refused(gate: TestClient, realm: FakeRealm, target: str) -> None:
-    assert log_in(gate, realm, target).headers["Location"] == "/"
+def test_open_redirects_are_refused(
+    gate: TestClient, realm: FakeRealm, target: str, route: str
+) -> None:
+    assert log_in(gate, realm, target, route).headers["Location"] == "/"
 
 
 def test_a_new_login_replaces_the_session(
@@ -241,7 +268,9 @@ def test_logout_reports_a_database_outage(signed_in: TestClient, store: FakeStor
     assert "Set-Cookie" not in response.headers
 
 
-@pytest.mark.parametrize("path", ["/auth/login", "/auth/callback", "/api/v1/words"])
+@pytest.mark.parametrize(
+    "path", ["/auth/login", "/auth/register", "/auth/callback", "/api/v1/words"]
+)
 @pytest.mark.parametrize(
     "host",
     [

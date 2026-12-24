@@ -34,7 +34,7 @@ Import-linter checks these boundaries with `uv run poe lint-imports`; contracts 
 
 ## Login
 
-1. `/auth/login` creates `state`, `nonce` and a PKCE verifier and puts them with `next` into an encrypted cookie. Nothing is stored on the server before a login succeeds.
+1. `/auth/login` creates `state`, `nonce` and a PKCE verifier and puts them with `next` into an encrypted cookie. Nothing is stored on the server before a login succeeds. `/auth/register` does the same and adds `prompt=create`, which opens Keycloak's registration page (Keycloak 26.1 or newer). While registration is closed Keycloak answers with an error page.
 2. `/auth/callback` opens the cookie, compares site, `state` and `iss`, redeems the code and validates the ID token, including the level when the site asks for one. It replaces an older session of the browser.
 3. The session ID is random; only its hash is stored. The session ends after `APP_SESSION__LIFETIME` or with the refresh token, whichever is earlier.
 
