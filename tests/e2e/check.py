@@ -194,6 +194,20 @@ def login() -> None:
     save(client)
 
 
+def register() -> None:
+    """`/auth/register` opens the registration page when the realm allows it."""
+    client = Client()
+    config("PUT", "uye", {"registrationAllowed": True})
+    client.browser.open(client.request("GET", "/auth/register?next=/words")[1]["Location"])
+    expect("kc-register-form" in client.browser.forms, "Keycloak shows the registration page")
+    config("PUT", "uye", {"registrationAllowed": False})
+    client.browser.open(client.request("GET", "/auth/register")[1]["Location"])
+    expect(
+        client.browser.status == 400 and not client.browser.forms,
+        "while registration is closed, Keycloak refuses",
+    )
+
+
 def streaming() -> None:
     client = restore()
     cover = secrets.token_bytes(25 * 1024 * 1024)

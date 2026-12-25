@@ -24,6 +24,10 @@ x-gate: &gate
     FORWARDED_ALLOW_IPS: "*"
 
 services:
+  # The released file with registration closed, from tests/lib.sh of infra-keycloak.
+  config:
+    volumes: ["${TEST_DIR}/uye.yaml:/config/realms/uye.yaml:ro"]
+
   uye-gate:
     <<: *gate
     ports: ["127.0.0.1:${GATE_PORT}:8000"]

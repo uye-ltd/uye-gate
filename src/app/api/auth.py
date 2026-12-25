@@ -12,7 +12,7 @@ from app.core.metrics import LOGINS
 from app.infra.crypto import DecryptionError
 from app.services.browser import require_same_origin, safe_next
 from app.services.errors import GrantRefusedError, InvalidTokenError, UnavailableError
-from app.services.login import LoginAttempt
+from app.services.login import LoginAttempt, Prompt
 from app.services.sites import Site
 
 type LoginError = Literal["denied", "expired", "failed", "unavailable"]
@@ -30,10 +30,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.get("/login")
 async def login(request: Request, gate: ActiveGate, site: CurrentSite) -> Response:
     """Send the browser to the login page; `next` is where it returns to."""
-    attempt = LoginAttempt.start(site, safe_next(request.query_params.get("next")))
-    response = RedirectResponse(gate.provider.authorization_url(site, attempt), 303, NO_STORE)
-    set_cookie(response, LOGIN_COOKIE, gate.login_cipher.encrypt(attempt.dump()), LOGIN_LIFETIME)
-    return response
+    return start(request, gate, site)
+
+
+@router.get("/register")
+async def register(request: Request, gate: ActiveGate, site: CurrentSite) -> Response:
+    """Send the browser to the registration page; the rest is a login."""
+    return start(request, gate, site, prompt="create")
 
 
 @router.get("/callback")
@@ -81,6 +84,15 @@ async def logout(request: Request, gate: ActiveGate, site: CurrentSite) -> Respo
         await gate.sessions.end(site, secret)
     response = Response(status_code=204, headers=NO_STORE)
     clear_cookie(response, SESSION_COOKIE)
+    return response
+
+
+def start(request: Request, gate: Gate, site: Site, prompt: Prompt | None = None) -> Response:
+    """Begin an attempt and send the browser to Keycloak."""
+    attempt = LoginAttempt.start(site, safe_next(request.query_params.get("next")))
+    location = gate.provider.authorization_url(site, attempt, prompt)
+    response = RedirectResponse(location, 303, NO_STORE)
+    set_cookie(response, LOGIN_COOKIE, gate.login_cipher.encrypt(attempt.dump()), LOGIN_LIFETIME)
     return response
 
 

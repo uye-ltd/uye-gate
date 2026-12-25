@@ -56,6 +56,7 @@ def test_paths_within_the_site_are_kept(value: str) -> None:
         "@evil.example",
         "?next=x",
         "/auth/login",
+        "/auth/register",
         "/auth",
         "/%61uth/logout",
         "/" + "a" * 3000,

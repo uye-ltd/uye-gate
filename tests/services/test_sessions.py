@@ -8,7 +8,7 @@ from app.services.errors import (
     IdentityUnavailableError,
     SessionsUnavailableError,
 )
-from app.services.login import Identity, LoginAttempt, LogoutNotice, TokenSet
+from app.services.login import Identity, LoginAttempt, LogoutNotice, Prompt, TokenSet
 from app.services.sessions import Sessions, digest
 from app.services.sites import Site
 from tests.conftest import make_site
@@ -56,7 +56,9 @@ class FakeProvider:
         if self.error is not None:
             raise self.error
 
-    def authorization_url(self, site: Site, attempt: LoginAttempt) -> str:
+    def authorization_url(
+        self, site: Site, attempt: LoginAttempt, prompt: Prompt | None = None
+    ) -> str:
         raise NotImplementedError
 
     async def exchange(

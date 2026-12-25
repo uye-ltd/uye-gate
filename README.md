@@ -11,6 +11,7 @@ The login gateway of the UYE sites. It signs users in with Keycloak, keeps their
 | Route | Meaning |
 | --- | --- |
 | `GET /auth/login?next=/path` | Redirects to Keycloak. `next` must be a path of the site; anything else becomes `/` |
+| `GET /auth/register?next=/path` | The same as `/auth/login`, but opens the registration page (`prompt=create`) |
 | `GET /auth/callback` | Redeems the code, sets the session cookie, redirects to `next`, or to `/?login_error=<reason>` |
 | `POST /auth/logout` | Ends the session here and in Keycloak, and with it those of the other sites. Always `204`; repeating it is harmless |
 | `ANY /api/*` | Forwarded unchanged to the backend, streamed in both directions. No WebSockets |
@@ -19,7 +20,9 @@ The login gateway of the UYE sites. It signs users in with Keycloak, keeps their
 
 `login_error` is `denied` (the user cancelled), `expired` (stale or foreign callback), `failed` (refused by Keycloak, invalid, or below the level that the site asks for) or `unavailable` (Keycloak or the database is down). A page must show it and wait for the user: starting a new login by itself would loop.
 
-A login is an ordinary navigation to `/auth/login`, not a `fetch`. Logout is `fetch("/auth/logout", {method: "POST"})` followed by a reload.
+`/auth/register` needs a realm with open registration; otherwise Keycloak shows an error page of its own. Somebody who is signed in sees the page too, and Keycloak then forgets its session in that browser: the next login on any site asks for the password. For a site with `__ACR_VALUES` a registration ends with `failed` when it stays below that level.
+
+A login or a registration is an ordinary navigation to `/auth/login` or `/auth/register`, not a `fetch`. Logout is `fetch("/auth/logout", {method: "POST"})` followed by a reload.
 
 ### Answers of the gate
 
